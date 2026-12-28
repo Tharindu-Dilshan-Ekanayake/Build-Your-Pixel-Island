@@ -3,6 +3,8 @@
  * panels, fluted walls and hex tiles in 16 colours, painted front doors, light panels and light bars,
  * luxury floors and walls, and things for a modern house, a street, a gym, a games room and a rooftop.
  * All in the creative inventory's New tab (client/src/ui/creative), painted in code (voxel/textures.ts).
+ * More of them on 2026-12-28 (CUBES from 22, THINGS from slot 29, the cable railing), and again that day
+ * ("beautiful, beautiful modern things": CUBES from 224, THINGS from slot 50, SETS): first in that tab.
  *
  * As in data/paint.ts a colour is a tint (ids.ts TINT_PAINT + colour): 16 colours of a thing cost one
  * atlas tile. Shaped things are boxes (data/city.ts), their front to the player who placed them.
@@ -12,8 +14,9 @@
  *                                               double slab 10, wall 11, block 12
  *   7056 + colour * 16 + facing * 4 + upper * 2 + open   the painted modern doors
  *   7312 + (kind * 16 + colour) * 4 + facing    KINDS (one that looks the same every way: facing 0 only)
- *   7824 + n                                    CUBES
- *   7864 + slot * 4 + facing                    THINGS (up to slot 80)
+ *   7824 + n                                    CUBES (0-39, and 224-239: 8048-8063)
+ *   7864 + slot * 4 + facing                    THINGS (0-45, and 50-72: to 8155)
+ *   8156 + set * 11 + k (to 8188)               SETS: stairs k 0-7, slab 8, top slab 9, double slab 10 of a whole block here
  */
 import type { BlockData } from '../types.ts'
 import { RENDER_SHAPE, TINT_PAINT } from '../ids.ts'
@@ -179,7 +182,49 @@ const CUBES: [number, string, string, Partial<BlockData>][] = [
   [18, 'hazard_stripes', 'hazard_stripes', metal],
   [19, 'tactile_paving', 'tactile_paving', stone],
   [20, 'ledger_stone', 'ledger_stone', stone],
-  [21, 'grass_pavers', 'grass_pavers', stone]
+  [21, 'grass_pavers', 'grass_pavers', stone],
+  // ---- 2026-12-28
+  // a tower's glass wall, the sky in it: opaque, a whole tower of it costs no more than stone
+  [22, 'skyscraper_glass', 'skyscraper_glass', { ...glass, hardness: 0.6 }],
+  [23, 'corten_steel', 'corten_steel', metal],
+  [24, 'perforated_metal', 'perforated_metal', metal],
+  [25, 'wave_panel', 'wave_panel', stone],
+  [26, 'geometric_panel', 'geometric_panel', stone],
+  [27, 'walnut_panel', 'walnut_panel', wood],
+  [28, 'bamboo_panel', 'bamboo_panel', wood],
+  [29, 'microcement', 'microcement', stone],
+  // a line of light set in concrete: side by side, one long line round a house
+  [30, 'concrete_light_strip', 'concrete_light_strip', { ...stone, light: 12 }],
+  [31, 'backlit_onyx', 'backlit_onyx', { ...stone, light: 11 }],
+  [32, 'green_marble', 'green_marble', stone],
+  [33, 'chevron_floor', 'chevron_floor', wood],
+  [34, 'checkered_marble', 'checkered_marble', stone],
+  [35, 'galaxy_floor', 'galaxy_floor', { ...glass, hardness: 0.6, light: 6 }],
+  [36, 'rgb_led_wall', 'rgb_led_wall', { ...glass, hardness: 0.6, light: 13 }],
+  [37, 'hologram_panel', 'hologram_panel', { ...glass, hardness: 0.6, light: 9 }],
+  [38, 'gabion_wall', 'gabion_wall', stone],
+  // a garden wall one sees through: rings of concrete
+  [39, 'breeze_block', 'breeze_block', { ...stone, opaque: false, cullSame: true, lightOpacity: 0 }],
+  // ---- 2026-12-28, the second lot
+  [224, 'pink_marble', 'pink_marble', stone],
+  [225, 'crystal_wall', 'crystal_wall', { ...glass, hardness: 0.6, light: 6 }],
+  [226, 'fish_scale_tiles', 'fish_scale_tiles', stone],
+  // a tower's glass at sunset, opaque like skyscraper_glass
+  [227, 'sunset_glass', 'sunset_glass', { ...glass, hardness: 0.6 }],
+  [228, 'aurora_panel', 'aurora_panel', { ...glass, hardness: 0.6, light: 9 }],
+  [229, 'neon_wave_panel', 'neon_wave_panel', { ...glass, hardness: 0.6, light: 10 }],
+  [230, 'honeycomb_light', 'honeycomb_light', { ...glass, hardness: 0.6, light: 13 }],
+  [231, 'gold_mosaic', 'gold_mosaic', stone],
+  // one texture, two paints
+  [232, 'white_slim_bricks', 'slim_bricks', { ...stone, tint: paint(0) }],
+  [233, 'charcoal_slim_bricks', 'slim_bricks', { ...stone, tint: paint(2) }],
+  [234, 'zen_sand', 'zen_sand', { ...stone, hardness: 0.8 }],
+  [235, 'quilted_leather', 'quilted_leather', { ...soft, tint: paint(0) }],
+  [236, 'mossy_pavers', 'mossy_pavers', stone],
+  [237, 'star_parquet', 'star_parquet', wood],
+  // in a pool's wall or floor: it lights the water
+  [238, 'pool_light', 'pool_light', { ...glass, hardness: 0.6, light: 14 }],
+  [239, 'flower_wall', 'flower_wall', leafy]
 ]
 const cubeBlocks = (): BlockData[] => CUBES.map(([o, name, t, extra]): BlockData => ({ id: CUBE_BASE + o, name, faces: cube(t), category: 'building', ...extra }))
 
@@ -220,16 +265,97 @@ const THINGS: Thing[] = [
   { slot: 26, name: 'bus_shelter', faces: 'charcoal', tiles: ['shelter_glass', 'charcoal', 'light_wood_slats'], boxes: [0, 0, 0, 16, 14, 1, 0, 14, 0, 16, 16, 15, 0, 5, 1, 16, 6, 6], collide: [0, 0, 0, 16, 14, 1, 0, 14, 0, 16, 16, 15, 0, 5, 1, 16, 6, 6], extra: metal },
   // on a lamp post, or a few of them on top of each other
   { slot: 27, name: 'led_street_light', label: 'LED Street Light', faces: { front: 'charcoal', side: 'charcoal', bottom: 'led_tube' }, boxes: [7, 0, 2, 9, 13, 4, 6, 13, 1, 10, 15, 16], collide: [7, 0, 2, 9, 15, 4], extra: { ...metal, light: 15 } },
-  { slot: 28, name: 'security_camera', faces: { front: 'camera_front', side: 'white_plastic' }, boxes: [6, 10, 0, 10, 14, 1, 7, 11, 1, 9, 13, 5, 6, 10, 5, 10, 14, 13], extra: { ...metal, solid: false } }
+  { slot: 28, name: 'security_camera', faces: { front: 'camera_front', side: 'white_plastic' }, boxes: [6, 10, 0, 10, 14, 1, 7, 11, 1, 9, 13, 5, 6, 10, 5, 10, 14, 13], extra: { ...metal, solid: false } },
+  // ---- 2026-12-28: a home, a studio
+  { slot: 29, name: 'laptop_desk', faces: 'light_wood_slats', tiles: ['light_wood_slats', 'charcoal', 'charcoal', 'laptop_keys', 'laptop_screen'], boxes: [0, 9, 2, 16, 10, 16, 1, 0, 3, 2, 9, 15, 14, 0, 3, 15, 9, 15, 4, 10, 7, 12, 11, 13, 4, 11, 6, 12, 16, 7], collide: [0, 0, 2, 16, 10, 16], extra: { ...wood, light: 5 } },
+  { slot: 30, name: 'wall_clock', faces: 'clock_face', boxes: [2, 2, 0, 14, 14, 1], extra: { ...metal, solid: false } },
+  { slot: 31, name: 'round_mirror', faces: 'round_mirror', boxes: [1, 1, 0, 15, 15, 1], extra: { ...glass, solid: false } },
+  { slot: 32, name: 'abstract_art', faces: { front: 'abstract_art', side: 'charcoal' }, boxes: [1, 1, 0, 15, 15, 1], extra: { ...wood, solid: false } },
+  // side by side: one long counter with a marble top
+  { slot: 33, name: 'kitchen_island', faces: 'walnut_panel', tiles: ['walnut_panel', 'gold_vein_marble'], boxes: [0, 0, 3, 16, 14, 14, 0, 14, 1, 16, 16, 16], extra: wood },
+  { slot: 34, name: 'wine_fridge', faces: { front: 'wine_front', side: 'charcoal' }, boxes: [0, 0, 1, 16, 16, 16], extra: { ...metal, light: 7 } },
+  { slot: 35, name: 'digital_piano', faces: 'charcoal', tiles: ['charcoal', 'piano_keys', 'charcoal', 'charcoal', 'charcoal'], boxes: [0, 8, 4, 16, 11, 15, 1, 11, 9, 15, 12, 15, 1, 0, 7, 3, 8, 12, 13, 0, 7, 15, 8, 12, 3, 11, 5, 13, 16, 6], collide: [0, 0, 4, 16, 12, 15], extra: wood },
+  // hangs from the ceiling by a cord: a woven shell round a cushion
+  { slot: 36, name: 'hanging_egg_chair', faces: 'rattan', tiles: ['charcoal', 'rattan', 'rattan', 'rattan', 'rattan', 'rattan', 'fabric_top'], boxes: [7, 14, 7, 9, 16, 9, 4, 13, 3, 12, 14, 12, 3, 3, 2, 13, 13, 3, 2, 3, 3, 3, 13, 12, 13, 3, 3, 14, 13, 12, 3, 2, 3, 13, 3, 13, 4, 3, 4, 12, 5, 12], collide: [2, 2, 2, 14, 5, 13], extra: { ...soft, sound: 'wood' } },
+  { slot: 37, name: 'robot_vacuum', faces: { front: 'charcoal', side: 'charcoal', top: 'vacuum_top' }, boxes: [5, 0, 3, 11, 2, 13, 3, 0, 5, 5, 2, 11, 11, 0, 5, 13, 2, 11], extra: metal },
+  { slot: 38, name: 'ring_light', faces: 'ring_light', tiles: ['charcoal', 'charcoal', 'ring_light'], boxes: [4, 0, 0, 12, 1, 7, 7, 1, 1, 9, 6, 2, 1, 1, 0, 15, 15, 1], collide: [4, 0, 0, 12, 14, 4], extra: { ...glass, light: 14 } },
+  // ---- a garden, a yard
+  { slot: 39, name: 'fire_pit', faces: 'exposed_concrete', tiles: ['exposed_concrete', 'exposed_concrete', 'exposed_concrete', 'exposed_concrete', 'charcoal'], boxes: [0, 0, 0, 16, 7, 2, 0, 0, 14, 16, 7, 16, 0, 0, 2, 2, 7, 14, 14, 0, 2, 16, 7, 14, 2, 0, 2, 14, 4, 14], collide: [0, 0, 0, 16, 7, 16], still: true, extra: { ...stone, light: 15, cross: { texture: 'campfire_fire', inset: 3, y0: 4, y1: 16 } } },
+  { slot: 40, name: 'water_wall', faces: { front: 'water_wall', side: 'black_marble' }, boxes: [0, 0, 0, 16, 16, 4], extra: { ...stone, light: 8 } },
+  { slot: 41, name: 'led_bench', label: 'LED Bench', faces: 'light_wood_slats', tiles: ['light_wood_slats', 'led_tube', 'charcoal'], boxes: [0, 7, 2, 16, 9, 14, 0, 6, 3, 16, 7, 13, 0, 0, 5, 16, 6, 11], collide: [0, 0, 2, 16, 9, 14], extra: { ...wood, light: 9 } },
+  { slot: 42, name: 'path_light', faces: 'charcoal', tiles: ['charcoal', 'led_tube', 'charcoal'], boxes: [6, 0, 6, 10, 8, 10, 6, 8, 6, 10, 10, 10, 5, 10, 5, 11, 11, 11], still: true, extra: { ...metal, light: 13 } },
+  { slot: 43, name: 'drone', faces: 'charcoal', tiles: ['white_plastic', 'charcoal', 'charcoal', 'brushed_steel', 'brushed_steel', 'brushed_steel', 'brushed_steel', 'led_tube'], boxes: [5, 6, 5, 11, 9, 11, 3, 7, 3, 13, 8, 5, 3, 7, 11, 13, 8, 13, 1, 9, 1, 6, 10, 6, 10, 9, 1, 15, 10, 6, 1, 9, 10, 6, 10, 15, 10, 9, 10, 15, 10, 15, 7, 5, 9, 9, 6, 11], extra: { ...metal, solid: false, light: 6 } },
+  { slot: 44, name: 'telescope', faces: 'white_plastic', tiles: ['charcoal', 'charcoal', 'charcoal', 'white_plastic', 'brushed_steel', 'charcoal'], boxes: [4, 0, 7, 12, 1, 9, 7, 0, 4, 9, 1, 12, 7, 1, 7, 9, 9, 9, 6, 9, 2, 10, 13, 12, 5, 9, 0, 11, 14, 2, 7, 10, 12, 9, 12, 15], collide: [5, 0, 5, 11, 13, 11], extra: metal },
+  // ---- 2026-12-28, the second lot: a beautiful home
+  // hangs from the ceiling: a gold frame, strings of crystal beads
+  { slot: 50, name: 'crystal_chandelier', faces: 'gold_panel', tiles: ['gold_panel', 'gold_panel', 'crystal_drop', 'crystal_drop', 'crystal_drop', 'crystal_drop', 'crystal_drop'], boxes: [7, 12, 7, 9, 16, 9, 2, 11, 2, 14, 12, 14, 3, 6, 3, 5, 11, 5, 11, 6, 3, 13, 11, 5, 3, 6, 11, 5, 11, 13, 11, 6, 11, 13, 11, 13, 6, 3, 6, 10, 11, 10], still: true, extra: { ...glass, light: 15, solid: false, support: 'ceiling' } },
+  // a lamp that leans out over a sofa
+  { slot: 51, name: 'arc_floor_lamp', faces: 'charcoal', tiles: ['black_marble', 'gold_panel', 'gold_panel', 'white_plastic', 'led_tube'], boxes: [5, 0, 0, 11, 2, 5, 7, 2, 1, 9, 15, 3, 7, 14, 3, 9, 15, 12, 5, 11, 9, 11, 14, 15, 6, 10, 10, 10, 11, 14], collide: [5, 0, 0, 11, 15, 5], extra: { ...metal, light: 14 } },
+  { slot: 52, name: 'neon_heart', faces: 'neon_heart', boxes: [0, 0, 0, 16, 16, 1], extra: { ...glass, light: 11, solid: false } },
+  { slot: 53, name: 'neon_palm', faces: 'neon_palm', boxes: [0, 0, 0, 16, 16, 1], extra: { ...glass, light: 11, solid: false } },
+  { slot: 54, name: 'neon_bolt', faces: 'neon_bolt', boxes: [0, 0, 0, 16, 16, 1], extra: { ...glass, light: 11, solid: false } },
+  // side by side: one long string across a garden or a terrace
+  { slot: 55, name: 'string_lights', faces: 'string_lights', boxes: [0, 8, 7, 16, 16, 8], extra: { ...glass, light: 9, solid: false } },
+  { slot: 56, name: 'monstera_plant', faces: 'white_plastic', boxes: [4, 0, 4, 12, 6, 12], still: true, extra: { ...soft, cross: { texture: 'monstera', inset: 0, y0: 4, y1: 16 } } },
+  { slot: 57, name: 'cherry_bonsai', faces: 'charcoal', boxes: [2, 0, 4, 14, 3, 12], still: true, extra: { ...soft, cross: { texture: 'cherry_bonsai', inset: 0, y0: 2, y1: 16 } } },
+  { slot: 58, name: 'orchid_vase', faces: 'gold_mosaic', boxes: [6, 0, 6, 10, 5, 10], still: true, extra: { ...soft, cross: { texture: 'orchid', inset: 1, y0: 4, y1: 16 } } },
+  // two steps with nothing under them: up the wall of a modern house (as stairs: the high one away from you)
+  { slot: 59, name: 'floating_stairs', faces: 'walnut_panel', boxes: [0, 6, 8, 16, 8, 16, 0, 14, 0, 16, 16, 8], extra: { ...wood, category: 'building' } },
+  { slot: 60, name: 'led_stairs', label: 'LED Stairs', faces: 'white_plastic', tiles: ['white_plastic', 'led_tube', 'white_plastic', 'led_tube'], boxes: [0, 6, 8, 16, 8, 16, 1, 5, 9, 15, 6, 15, 0, 14, 0, 16, 16, 8, 1, 13, 1, 15, 14, 7], collide: [0, 6, 8, 16, 8, 16, 0, 14, 0, 16, 16, 8], extra: { ...stone, light: 10, category: 'building' } },
+  // side by side: a bar with a line of light under its top
+  { slot: 61, name: 'bar_counter', faces: 'walnut_panel', tiles: ['walnut_panel', 'led_tube', 'black_marble'], boxes: [0, 0, 3, 16, 13, 13, 0, 13, 4, 16, 14, 14, 0, 14, 1, 16, 16, 16], collide: [0, 0, 1, 16, 16, 16], extra: { ...wood, light: 8 } },
+  { slot: 62, name: 'vanity_sink', faces: 'walnut_panel', tiles: ['walnut_panel', 'porcelain', 'porcelain', 'porcelain', 'porcelain', 'tub_water', 'gold_panel', 'gold_panel'], boxes: [0, 4, 0, 16, 11, 13, 3, 11, 3, 13, 14, 4, 3, 11, 11, 13, 14, 12, 3, 11, 4, 4, 14, 11, 12, 11, 4, 13, 14, 11, 4, 11, 4, 12, 13, 11, 7, 11, 1, 9, 16, 2, 7, 15, 2, 9, 16, 6], collide: [0, 4, 0, 16, 14, 13], extra: { ...stone } },
+  { slot: 63, name: 'wall_oven', faces: { front: 'oven_front', side: 'charcoal' }, boxes: [0, 0, 1, 16, 16, 16], extra: { ...metal, light: 7 } },
+  // ---- a studio
+  { slot: 64, name: 'rgb_gaming_pc', label: 'RGB Gaming PC', faces: 'gaming_pc', tiles: ['gaming_pc', 'charcoal'], boxes: [4, 0, 2, 12, 15, 14, 4, 15, 2, 12, 16, 14], extra: { ...metal, light: 9 } },
+  { slot: 65, name: 'curved_monitor', faces: 'charcoal', tiles: ['charcoal', 'charcoal', 'video_wall', 'video_wall', 'video_wall'], boxes: [5, 0, 5, 11, 1, 10, 7, 1, 6, 9, 5, 7, 3, 4, 6, 13, 13, 7, 0, 4, 7, 3, 13, 8, 13, 4, 7, 16, 13, 8], collide: [0, 0, 5, 16, 13, 9], extra: { ...metal, light: 9 } },
+  { slot: 66, name: 'hologram_globe', faces: 'charcoal', tiles: ['charcoal', 'led_tube'], boxes: [4, 0, 4, 12, 2, 12, 5, 2, 5, 11, 3, 11], still: true, extra: { ...metal, light: 12, cross: { texture: 'holo_globe', inset: 2, y0: 3, y1: 16 } } },
+  { slot: 67, name: 'lava_lamp', faces: 'lava_lamp', tiles: ['brushed_steel', 'lava_lamp', 'brushed_steel'], boxes: [5, 0, 5, 11, 3, 11, 6, 3, 6, 10, 12, 10, 7, 12, 7, 9, 14, 9], still: true, extra: { ...glass, light: 11 } },
+  // ---- a garden, a rooftop
+  // three bowls, water running over
+  { slot: 68, name: 'marble_fountain', faces: 'gold_vein_marble', tiles: ['gold_vein_marble', 'gold_vein_marble', 'gold_vein_marble', 'gold_vein_marble', 'tub_water', 'gold_vein_marble', 'gold_vein_marble', 'tub_water', 'water_wall', 'water_wall', 'water_wall'], boxes: [0, 0, 0, 16, 5, 2, 0, 0, 14, 16, 5, 16, 0, 0, 2, 2, 5, 14, 14, 0, 2, 16, 5, 14, 2, 0, 2, 14, 4, 14, 6, 4, 6, 10, 9, 10, 4, 9, 4, 12, 11, 12, 5, 11, 5, 11, 12, 11, 7, 12, 7, 9, 16, 9, 3, 4, 7, 4, 11, 9, 12, 4, 7, 13, 11, 9], collide: [0, 0, 0, 16, 5, 16, 4, 5, 4, 12, 12, 12], still: true, extra: { ...stone, light: 6 } },
+  { slot: 69, name: 'bbq_grill', label: 'BBQ Grill', faces: 'charcoal', tiles: ['charcoal', 'charcoal', 'charcoal', 'charcoal', 'charcoal', 'brushed_steel', 'light_wood_slats', 'light_wood_slats'], boxes: [3, 0, 4, 4, 9, 5, 12, 0, 4, 13, 9, 5, 3, 0, 11, 4, 9, 12, 12, 0, 11, 13, 9, 12, 2, 9, 3, 14, 12, 13, 2, 12, 3, 14, 15, 9, 0, 10, 4, 2, 11, 12, 14, 10, 4, 16, 11, 12], collide: [0, 0, 3, 16, 12, 13], extra: metal },
+  { slot: 70, name: 'balloon_dog', faces: 'balloon', boxes: [5, 0, 3, 7, 5, 5, 9, 0, 3, 11, 5, 5, 5, 0, 10, 7, 5, 12, 9, 0, 10, 11, 5, 12, 5, 5, 3, 11, 9, 12, 6, 9, 10, 10, 11, 13, 5, 11, 9, 11, 15, 14, 6, 11, 14, 10, 13, 16, 4, 13, 8, 6, 16, 10, 10, 13, 8, 12, 16, 10, 7, 9, 2, 9, 13, 4], collide: [5, 0, 2, 11, 15, 15], extra: { ...stone } },
+  // a roof of beams over a terrace: side by side, the beams run on
+  { slot: 71, name: 'pergola_roof', faces: 'dark_wood_cladding', tiles: ['light_wood_slats', 'light_wood_slats', 'dark_wood_cladding', 'dark_wood_cladding', 'dark_wood_cladding', 'dark_wood_cladding'], boxes: [1, 11, 0, 3, 14, 16, 13, 11, 0, 15, 14, 16, 0, 14, 1, 16, 16, 3, 0, 14, 5, 16, 16, 7, 0, 14, 9, 16, 16, 11, 0, 14, 13, 16, 16, 15], collide: [0, 13, 0, 16, 16, 16], extra: { ...wood, category: 'building' } },
+  { slot: 72, name: 'gold_sculpture', faces: 'gold_panel', tiles: ['black_marble', 'gold_panel', 'gold_panel', 'gold_panel', 'gold_panel'], boxes: [3, 0, 3, 13, 3, 13, 5, 3, 5, 11, 6, 11, 6, 6, 4, 12, 9, 10, 4, 9, 6, 10, 12, 12, 6, 12, 5, 10, 16, 9], collide: [3, 0, 3, 13, 16, 13], extra: metal }
 ]
+/** a balcony's railing of steel cables: joins up like panes of glass */
+const CABLE_RAILING: BlockData = { id: THING_BASE + 45 * 4, name: 'cable_railing', faces: cube('cable_railing'), ...shaped, shape: { kind: 'pane' }, ...metal, category: 'building' }
+
+/** stairs and slabs of whole blocks made here (their textures: no tile more) */
+const SET_BASE = 8156
+const SETS: [string, Partial<BlockData>][] = [
+  ['microcement', stone],
+  ['walnut_panel', wood],
+  ['gold_vein_marble', stone]
+]
+const setBlocks = (): BlockData[] =>
+  SETS.flatMap(([name, extra], si): BlockData[] => {
+    const at = SET_BASE + si * 11
+    const look = { faces: cube(name), ...extra, category: 'building' as const }
+    const out: BlockData[] = []
+    for (let facing = 0; facing < 4; facing++)
+      for (let top = 0; top < 2; top++) out.push({ id: at + facing * 2 + top, name: `${name}_stairs`, ...look, ...shaped, shape: { kind: 'stairs', facing, top: top === 1 } })
+    out.push({ id: at + 8, name: `${name}_slab`, ...look, ...shaped, shape: { kind: 'slab' }, merge: at + 10 })
+    out.push({ id: at + 9, name: `${name}_slab`, ...look, ...shaped, shape: { kind: 'slab', top: true }, merge: at + 10 })
+    out.push({ id: at + 10, name: `${name}_double_slab`, ...look, item: false, loot: null })
+    return out
+  })
 const thingBlocks = (): BlockData[] => THINGS.flatMap(t => lookBlocks(THING_BASE + t.slot * 4, t.name, t, t.label ? { label: t.label } : {}))
 
-export const NEW_BLOCKS: BlockData[] = [...materialBlocks(), ...doorBlocks(), ...kindBlocks(), ...cubeBlocks(), ...thingBlocks()]
+export const NEW_BLOCKS: BlockData[] = [...materialBlocks(), ...doorBlocks(), ...kindBlocks(), ...cubeBlocks(), ...thingBlocks(), CABLE_RAILING, ...setBlocks()]
 
-/** the creative inventory's New tab, in this order: whole blocks, things, then every colour of each kind */
+/** the creative inventory's New tab, in this order: the newest, whole blocks, things, then every colour of each kind */
 export const NEW_ITEMS: string[] = [
-  ...CUBES.map(c => c[1]),
-  ...THINGS.map(t => t.name),
+  ...CUBES.filter(c => c[0] >= 224).map(c => c[1]),
+  ...THINGS.filter(t => t.slot >= 50).map(t => t.name),
+  ...SETS.flatMap(([name]) => [`${name}_stairs`, `${name}_slab`]),
+  ...CUBES.filter(c => c[0] >= 22 && c[0] < 224).map(c => c[1]),
+  CABLE_RAILING.name,
+  ...THINGS.filter(t => t.slot >= 29 && t.slot < 50).map(t => t.name),
+  ...CUBES.filter(c => c[0] < 22).map(c => c[1]),
+  ...THINGS.filter(t => t.slot < 29).map(t => t.name),
   ...KINDS.flatMap(k => COLORS.map(c => `${c}_${k.name}`)),
   ...COLORS.map(c => `${c}_modern_door`),
   ...MATERIALS.flatMap(m => [

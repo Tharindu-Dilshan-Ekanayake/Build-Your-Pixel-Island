@@ -15,7 +15,7 @@
 import { perlin } from './noise.ts'
 import { B, BLOCK_LIMIT, SOLID } from './blocks.ts'
 import { CHUNK, HEIGHT, LAVA_LEVEL, SEA_LEVEL } from './constants.ts'
-import { BLOCK_DATA, FLOWERS, NATURE, ORES as ORE_DATA, WOODS } from './content/index.ts'
+import { FLOWERS, NATURE, ORES as ORE_DATA, WOODS } from './content/index.ts'
 import { hash32, hash3, rng } from './random.ts'
 import { buildCactus, buildTree } from './trees.ts'
 import { colorId } from './content/building-templates.ts'
@@ -24,8 +24,9 @@ import { driftLootAt, generateDrift, isDrift, isDriftChunk } from './drift.ts'
 import { generateSkylands, isSky, isSkyChunk, skyLootAt } from './skylands.ts'
 import { buildStructure, STRUCTURES_IN, STRUCTURE_REACH, WOOD_IN, type Structure, type StructureKind } from './structures.ts'
 import { VILLAGE_CELL, VILLAGE_RADIUS, buildPart, nearVillagePart, onPath, partFoundation, planVillage, type Village } from './villages.ts'
-import { GROUND_SIZE, GROUND_X0, GROUND_Y, GROUND_Z0, GROUND_Z1, LOBBY_HALF_X, LOBBY_SPAWN, LOBBY_Z0, LOBBY_Z1, PATH_HALF, inGround, inLayout, inLobby } from './ground.ts'
-import { lobbyFloor, lobbyProps } from './lobby.ts'
+import { LAND_Y, SEA_Y, chunkInLayout, chunkIsSea, fillSea, landY, plotAt, plotSpawn } from './plots.ts'
+import { docks } from './docks.ts'
+import { eventFloor, eventProps } from './eventIsland.ts'
 
 export { hash32, hash3, rng } from './random.ts'
 
@@ -55,10 +56,9 @@ export const BIOME = {
 export type BiomeId = (typeof BIOME)[keyof typeof BIOME]
 export const BIOME_NAMES = ['ocean', 'beach', 'plains', 'forest', 'desert', 'snowy', 'mountains', 'peaks', 'meadow', 'marsh', 'autumn_forest', 'redwood_grove', 'canyon', 'glacier', 'cinder_wastes', 'charwood', 'ash_dunes', 'drift']
 
-import { valleyChunk } from './valley.ts'
-import { GEN_VALLEY, GEN_VOID, isGroundGen, isMadeWorld } from './gens.ts'
+import { GEN_VOID, isIslesGen, isMadeWorld } from './gens.ts'
 // (the generation versions: gens.ts)
-export { GEN_LATEST, GEN_GROUND, GEN_VALLEY, GEN_VOID, isGroundGen, isMadeWorld } from './gens.ts'
+export { GEN_ISLES, GEN_LATEST, GEN_VOID, isIslesGen, isMadeWorld } from './gens.ts'
 /** y of an island's own block in a void world (players stand on it at VOID_ISLE_Y + 1) */
 export const VOID_ISLE_Y = 63
 
@@ -152,7 +152,7 @@ export const refineBiome = (b: BiomeId, h: number, t: number, m: number): BiomeI
 export const BIOME_BASE: BiomeId[] = [0, 1, 2, 3, 4, 5, 6, 7, BIOME.plains, BIOME.plains, BIOME.forest, BIOME.forest, BIOME.mountains, BIOME.snowy, BIOME.cinder_wastes, BIOME.charwood, BIOME.ash_dunes, BIOME.drift]
 
 export const biomeAt = (seed: number, x: number, z: number, gen = 1) => {
-  // the void has no land, Build Ground's is all one meadow-green ground: plains weather and tints everywhere
+  // the void has no land, the islands' is all one meadow green: plains weather and tints everywhere
   if (isMadeWorld(gen)) return BIOME.plains as BiomeId
   if (isCinder(x)) return (BIOME.cinder_wastes + cinderRegion(seed, x, z)) as BiomeId
   if (isDrift(z)) return BIOME.drift as BiomeId
@@ -381,80 +381,34 @@ const temps = new Float32Array(CHUNK * CHUNK)
 const humid = new Float32Array(CHUNK * CHUNK)
 const caveGrid = new Float32Array(5 * 5 * GRID_Y * 3)
 
-// ------------------------------------------------------------ the Build Ground (GEN_GROUND, GEN_VALLEY: ground.ts)
-
-const GROUND_X1 = GROUND_X0 + GROUND_SIZE
-/** is (x, z) on the path's opening through the border (the gate)? */
-const inGate = (x: number, z: number) => z === GROUND_Z1 && x >= -PATH_HALF && x < PATH_HALF
-/** the gate's two pillars stand on the border either side of the path */
-const PILLAR_X = [-PATH_HALF - 1, PATH_HALF]
-/** lamp posts ("x,z") along the ground's border every 32 blocks (lit at night; the lobby's: sim/lobby.ts) */
-const GROUND_LAMPS = new Set<string>()
-for (let x = GROUND_X0 + 16; x < GROUND_X1; x += 32)
-  for (const z of [GROUND_Z0 - 1, GROUND_Z1]) if (!(z === GROUND_Z1 && Math.abs(x) <= PATH_HALF + 2)) GROUND_LAMPS.add(`${x},${z}`)
-for (let z = GROUND_Z0 + 16; z < GROUND_Z1; z += 32) for (const x of [GROUND_X0 - 1, GROUND_X1]) GROUND_LAMPS.add(`${x},${z}`)
-for (const x of [GROUND_X0 - 1, GROUND_X1]) for (const z of [GROUND_Z0 - 1, GROUND_Z1]) GROUND_LAMPS.add(`${x},${z}`)
-
-/** the path from the lobby to the gate: paved as the lobby's walk */
-const PATH_PAVING = BLOCK_DATA.find(b => b?.name === 'travertine')!.id
-/** the top block at column (x, z) (y = GROUND_Y) */
-const groundTop = (x: number, z: number): number => {
-  // the build ground: grass
-  if (inGround(x, z)) return B.grass_block
-  // its border, one block wide and flush with the ground: stone bricks, the path through the gate
-  if (x >= GROUND_X0 - 1 && x <= GROUND_X1 && z >= GROUND_Z0 - 1 && z <= GROUND_Z1) return inGate(x, z) ? B.smooth_stone : B.stone_bricks
-  if (inLobby(x, z)) {
-    // the plaza's kerb (open where the path leaves it) and the path's kerbs; the path paved as the walk
-    if (z >= LOBBY_Z0) {
-      const kerb = x === -LOBBY_HALF_X || x === LOBBY_HALF_X - 1 || z === LOBBY_Z1 - 1 || (z === LOBBY_Z0 && (x < -PATH_HALF || x >= PATH_HALF))
-      if (kerb) return B.stone_bricks
-    } else return x === -PATH_HALF || x === PATH_HALF - 1 ? B.stone_bricks : PATH_PAVING
-    // the town square (sim/lobby.ts): a marble star, gardens, benches, the boards
-    return lobbyFloor(x, z)
-  }
-  return B.air
-}
+// ------------------------------------------------------------ the islands (GEN_ISLES: plots.ts)
 
 /**
- * The Build Ground: under the layout (the ground with its border, the path, the lobby) bedrock, stone,
- * dirt and the top block, the lamps and the gate's arch; everywhere else nothing (the layout floats in
- * the sky: the user, 2026-12-16, "only the lobby and the ground"). valley: the ground and its border are
- * the valley's land instead (valley.ts), with no lamps round it; the gate and the lobby are the same
+ * A chunk of the islands' world: bedrock, stone, then what the land is there (plots.ts landY): an island's
+ * grass on dirt, its beach's sand, or the sand under the sea with water over it to SEA_Y. The docks and the
+ * event island stand on it (docks.ts, eventIsland.ts). No seed: every room's land is the same. Past the
+ * layout there is nothing (nobody gets there; the browser draws the sea on to the horizon itself).
  */
-const generateGround = (cx: number, cz: number, out: Uint16Array, valley: boolean) => {
+const generateIslands = (cx: number, cz: number, out: Uint16Array) => {
+  if (chunkIsSea(cx, cz)) return fillSea(out)
   out.fill(B.air)
+  if (!chunkInLayout(cx, cz)) return
   const ox = cx * CHUNK
   const oz = cz * CHUNK
-  const y0 = GROUND_Y
-  if (valley) valleyChunk(cx, cz, out, index)
   for (let lz = 0; lz < CHUNK; lz++)
     for (let lx = 0; lx < CHUNK; lx++) {
       const x = ox + lx
       const z = oz + lz
-      if (!inLayout(x, z)) continue
-      // (the valley's own columns are made: only the gate is left to put there)
-      if (valley && z <= GROUND_Z1 && (z < GROUND_Z1 || x < PILLAR_X[0] || x > PILLAR_X[1])) continue
+      const top = landY(x, z)
+      const grass = top === LAND_Y
       out[index(lx, 0, lz)] = B.bedrock
-      for (let y = 1; y < y0 - 3; y++) out[index(lx, y, lz)] = B.stone
-      for (let y = y0 - 3; y < y0; y++) out[index(lx, y, lz)] = B.dirt
-      out[index(lx, y0, lz)] = groundTop(x, z)
-      if (!valley && GROUND_LAMPS.has(`${x},${z}`)) {
-        out[index(lx, y0 + 1, lz)] = B.lamp_post
-        out[index(lx, y0 + 2, lz)] = B.lamp_post
-        out[index(lx, y0 + 3, lz)] = B.street_lamp
-      }
-      // the gate: two pillars and a lintel over the path, lanterns on top and hanging under it
-      if (z === GROUND_Z1 && x >= PILLAR_X[0] && x <= PILLAR_X[1]) {
-        const pillar = x === PILLAR_X[0] || x === PILLAR_X[1]
-        if (pillar) {
-          for (let y = y0 + 1; y <= y0 + 5; y++) out[index(lx, y, lz)] = B.chiseled_stone_bricks
-          out[index(lx, y0 + 7, lz)] = B.lantern
-        } else if (x === -2 || x === 1) out[index(lx, y0 + 5, lz)] = B.hanging_lantern
-        out[index(lx, y0 + 6, lz)] = B.stone_bricks
-      }
+      for (let y = 1; y < top - 3; y++) out[index(lx, y, lz)] = B.stone
+      for (let y = top - 3; y < top; y++) out[index(lx, y, lz)] = grass ? B.dirt : B.sand
+      out[index(lx, top, lz)] = !grass ? B.sand : plotAt(x, z) < 0 ? eventFloor(x, z) : B.grass_block
+      for (let y = top + 1; y <= SEA_Y; y++) out[index(lx, y, lz)] = B.water
     }
-  // the lobby's benches, trees, hedges, flowers and boards
-  lobbyProps(cx, cz, out, index)
+  docks.copy(cx, cz, out, index)
+  eventProps.copy(cx, cz, out, index)
 }
 
 /** version: the world's generation version (1 = before content phase 7; see GEN_LATEST) */
@@ -469,8 +423,8 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
     out.fill(B.air)
     return
   }
-  // the Build Ground: the flat ground or the valley, with its lobby (every chunk, the far bands too)
-  if (isGroundGen(opts.version)) return generateGround(cx, cz, out, opts.version === GEN_VALLEY)
+  // the islands (every chunk, the far bands too)
+  if (isIslesGen(opts.version)) return generateIslands(cx, cz, out)
   // the far band is the Cinderlands (every generation version: never reachable on foot before)
   if (isCinderChunk(cx)) return generateCinder(seed, cx, cz, out)
   // content phase 12: the far z band is the Drift (every generation version: never reachable on foot before)
@@ -1102,7 +1056,7 @@ const placePlants = (out: Uint16Array, seed: number, c: Ctx, cx: number, cz: num
 /** A dry, open land column near (x0, z0) to spawn on. */
 export const findSpawn = (seed: number, x0 = 0, z0 = 0, gen = 1) => {
   if (gen === GEN_VOID) return { x: x0 + 0.5, y: VOID_ISLE_Y + 1, z: z0 + 0.5 }
-  if (isGroundGen(gen)) return { ...LOBBY_SPAWN }
+  if (isIslesGen(gen)) return plotSpawn(0)
   for (let r = 0; r <= 512; r += 4) {
     const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 4)
     for (let s = 0; s < steps; s++) {
@@ -1173,8 +1127,8 @@ export const spawnSpot = (seed: number, x: number, z: number, gen: number, woods
 export const findWorldSpawn = (seed: number, gen = 1) => {
   // One Block: on the first island's block
   if (gen === GEN_VOID) return { x: 0.5, y: VOID_ISLE_Y + 1, z: 0.5 }
-  // Build Ground: the middle of the lobby
-  if (isGroundGen(gen)) return { ...LOBBY_SPAWN }
+  // the islands: on the first one (the room puts each player on their own: rooms/WorldRoom.ts)
+  if (isIslesGen(gen)) return plotSpawn(0)
   for (const [woods, far] of [[true, 640], [false, 768]] as const)
     for (let r = 0; r <= far; r += 8) {
       const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 8)

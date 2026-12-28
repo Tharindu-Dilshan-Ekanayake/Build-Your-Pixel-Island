@@ -99,6 +99,9 @@ export default class NameTags {
   private widths: number[] = []
   private colors: string[] = []
   private n = 0
+  /** what each instance shows (cell and width; 0: nothing yet), and whether one changed this frame: only then do they go to the GPU */
+  private shows: number[] = []
+  private changed = false
 
   /** a cell for a new player (-1: none left); color: the text's (white) */
   take(name: string, color = '#fff') {
@@ -135,9 +138,13 @@ export default class NameTags {
     dummy.position.set(x, y, z)
     dummy.updateMatrix()
     this.mesh.setMatrixAt(i, dummy.matrix)
+    const w = this.widths[cell]
+    const what = (cell + 1) * 4096 + w
+    if (this.shows[i] === what) return
+    this.shows[i] = what
+    this.changed = true
     const col = cell % COLS
     const row = Math.floor(cell / COLS)
-    const w = this.widths[cell]
     const h = this.canvas.height
     this.uv.setXYZW(i, (col * CELL_W) / ATLAS, (row * CELL_H) / h, w / ATLAS, CELL_H / h)
     this.aspect.setX(i, w / CELL_H)
@@ -150,6 +157,8 @@ export default class NameTags {
     this.mesh.visible = this.n > 0
     if (!this.n) return
     uploadFirst(this.mesh.instanceMatrix, this.n)
+    if (!this.changed) return
+    this.changed = false
     uploadFirst(this.uv, this.n)
     uploadFirst(this.aspect, this.n)
   }

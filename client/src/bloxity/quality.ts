@@ -11,7 +11,7 @@
  * Every visual feature asks this store before rendering.
  */
 import { isMobile } from '../utils'
-import { ROOM_SEATS } from '../../../server/src/sim/ground.ts'
+import { ROOM_SEATS } from '../../../server/src/sim/plots.ts'
 
 export type Quality = 'LOW' | 'MEDIUM' | 'HIGH'
 
@@ -44,7 +44,7 @@ export type QualityPreset = {
   meshMargin: number
   /**
    * how many nearby players get a fully dressed Boxity avatar (rest: boxes). Each avatar shares one
-   * skeleton between its body parts (6 used to upload their bones every frame). Build Ground seats 8: LOW
+   * skeleton between its body parts (6 used to upload their bones every frame). A room seats 6: LOW
    * and MEDIUM dress all the others too ("everyone with their real avatar, even on low graphics",
    * 2026-12-16; never boxes, the user again, 2026-12-16), the far ones posed every 4th frame
    * (remotePlayers.ts ANIMATE_FAR); a phone that cannot keep up poses them all every 4th frame for a

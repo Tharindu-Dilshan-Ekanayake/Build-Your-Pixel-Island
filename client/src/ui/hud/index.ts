@@ -108,14 +108,9 @@ export default class Hud {
     this.death.className = 'death hidden'
     this.death.innerHTML = `
       <h2>You died!</h2>
-      <button id="respawn" class="button" disabled>Respawn</button>
-      <button id="death-menu" class="button">Title Screen</button>`
+      <button id="respawn" class="button" disabled>Respawn</button>`
     document.body.appendChild(this.death)
     this.respawnButton = this.death.querySelector('#respawn') as HTMLButtonElement
-    this.death.querySelector('#death-menu')?.addEventListener('click', () => {
-      this.hideDeath()
-      this.onTitle?.()
-    })
     this.respawnButton.addEventListener('click', () => this.tryRespawn())
 
     survival.onChange(this.render)
@@ -145,7 +140,6 @@ export default class Hud {
   death = document.createElement('div')
   respawnButton: HTMLButtonElement
   onRespawn: (() => void) | null = null
-  onTitle: (() => void) | null = null
   private deathHandle: ReturnType<LegionSDK['deathScreen']['show']> | null = null
   private unsubCountdown: (() => void) | null = null
 

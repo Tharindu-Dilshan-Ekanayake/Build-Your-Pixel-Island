@@ -8,25 +8,25 @@
  * - Chunk meshes are merged into 2 x 2 chunk regions by the worker
  *   (regions.ts): one opaque (+ one water) draw call per region, frustum
  *   culled per region. This side only turns them into meshes (uploads).
- * - Build Ground (sim/gens.ts isGroundGen): only the layout's chunks exist (sim/ground.ts chunkInLayout); the
- *   empty sky round it is never asked for, held or meshed, so a view over the whole ground costs only
- *   the ground's chunks.
+ * - The pixel islands (sim/gens.ts isIslesGen): only the islands' chunks are asked for, held and meshed
+ *   (sim/plots.ts). The open sea round them is one shared array here (for swimming and looking), and drawn
+ *   as two meshes (world/sea.ts), so a view over all six islands costs only the islands.
  * - Multiplayer ("remote"): a chunk's edits come from the server first
  *   (requestEdits -> receiveEdits); only then is the chunk generated, so the
  *   join cost depends on the view distance, never on the world's age.
  */
 import * as THREE from 'three'
 import MeshWorker from './worker?worker'
-import { VoxelWorld, chunkKey, chunkOf, readChunkSet } from '../../../server/src/sim/voxel.ts'
+import { CHUNK_VOLUME, VoxelWorld, chunkKey, chunkOf, readChunkSet } from '../../../server/src/sim/voxel.ts'
 import { CHUNK } from '../../../server/src/sim/constants.ts'
 import { B, OPAQUE, TARGETABLE } from '../../../server/src/sim/blocks.ts'
 import { cutoutMaterial, opaqueMaterial, waterMaterial } from './material'
 import type { MeshArrays } from './mesher'
-import { SECTIONS, SectionCuller } from './sections'
+import { SECTIONS, SectionCuller, sectionVisibility } from './sections'
 import { REGION, applyWrite, regionKeyOf, type PatchMsg, type RegionMsg, type VertexArrays } from './regions'
 import { atlasInWorker, cutoutTiles } from './atlas'
-import { isGroundGen } from '../../../server/src/sim/gens.ts'
-import { chunkInLayout } from '../../../server/src/sim/ground.ts'
+import { isIslesGen } from '../../../server/src/sim/gens.ts'
+import { CELL_CHUNKS, LAYOUT_HALF, cellChunk, chunkInLayout, chunkIsSea, fillSea } from '../../../server/src/sim/plots.ts'
 
 /** ask the server again for chunk edits that did not arrive in this time (ms) */
 const EDITS_RETRY_MS = 1500
@@ -94,6 +94,11 @@ const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: b
 type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array; glows?: Uint16Array; empty?: boolean }
 type DataMsg = { type: 'data'; gen: number; cx: number; cz: number; data: Uint16Array }
 
+/** the open sea: one chunk's blocks for all of it, and what can be seen through it; past the layout nothing is looked for */
+let seaChunk: Uint16Array | null = null
+let seaVis: Uint16Array | null = null
+const NO_VIS = new Uint16Array(SECTIONS)
+
 export type RayHit = { x: number; y: number; z: number; nx: number; ny: number; nz: number; id: number; distance: number }
 
 const sameVis = (a: Uint16Array, b: Uint16Array) => {
@@ -127,12 +132,24 @@ const lookSums = new Float64Array(LOOKS)
 const REGION_HALF = (REGION * CHUNK) / 2
 const REGION_CORNER = REGION_HALF * Math.SQRT2
 /** where busiestView looks from (module-level, so its region callback is made once, not per call) */
-const lookFrom = { x: 0, z: 0, reach: 0 }
+const lookFrom = { x: 0, z: 0, reach: 0, cx: 0, cz: 0, now2: 0, then2: 0 }
 const addToLooks = (region: Region, rk: number) => {
-  const t = drawnTriangles(region.opaque) + drawnTriangles(region.cutout) + drawnTriangles(region.water)
+  let t = drawnTriangles(region.opaque) + drawnTriangles(region.cutout) + drawnTriangles(region.water)
   if (!t) return
-  const dx = (Math.floor(rk / 65536) - 32768) * REGION * CHUNK + REGION_HALF - lookFrom.x
-  const dz = ((rk % 65536) - 32768) * REGION * CHUNK + REGION_HALF - lookFrom.z
+  const rx = (Math.floor(rk / 65536) - 32768) * REGION
+  const rz = ((rk % 65536) - 32768) * REGION
+  // its chunks in range now (they made its triangles), and those that would be: the rest is on its way out
+  let now = 0
+  let then = 0
+  for (let i = 0; i < REGION * REGION; i++) {
+    const d2 = (rx + (i % REGION) - lookFrom.cx) ** 2 + (rz + Math.floor(i / REGION) - lookFrom.cz) ** 2
+    if (d2 <= lookFrom.now2) now++
+    if (d2 <= lookFrom.then2) then++
+  }
+  if (!then) return
+  t *= then / now
+  const dx = rx * CHUNK + REGION_HALF - lookFrom.x
+  const dz = rz * CHUNK + REGION_HALF - lookFrom.z
   const d = Math.hypot(dx, dz)
   // how wide the region looks from here (all round when the camera is in or by it)
   const spread = d <= REGION_CORNER ? Math.PI : Math.asin(REGION_CORNER / d)
@@ -229,9 +246,10 @@ export default class VoxelTerrain {
   newWorld(seed: number, edits: Iterable<[string, number]> = [], remote = false, version = 1) {
     this.clearMeshes()
     this.gen++
-    this.layoutOnly = isGroundGen(version)
+    this.layoutOnly = isIslesGen(version)
     this.world = new VoxelWorld(seed, { gen: { version } })
     this.world.loadEdits(edits)
+    if (this.layoutOnly) this.putSea()
     this.remote = remote
     this.known.clear()
     this.asked.clear()
@@ -244,16 +262,55 @@ export default class VoxelTerrain {
     this.active = true
   }
 
-  /** Build Ground: only the layout's chunks are part of the world (the rest is empty sky, never loaded) */
+  /** the pixel islands: only the islands' own chunks are made and meshed */
   private layoutOnly = false
-  /** is chunk (cx, cz) part of the world at all? */
+  /** a world of islands in the sea is on (the sea is drawn: world/sea.ts) */
+  get islands() {
+    return this.active && this.layoutOnly
+  }
+  /** is chunk (cx, cz) one the worker makes? (not the open sea, nor what is past the layout) */
   private exists(cx: number, cz: number) {
-    return !this.layoutOnly || chunkInLayout(cx, cz)
+    return !this.layoutOnly || (chunkInLayout(cx, cz) && !chunkIsSea(cx, cz))
+  }
+  /** the open sea's chunks, all one array (nobody can change them) */
+  private putSea() {
+    if (!seaChunk) {
+      fillSea((seaChunk = new Uint16Array(CHUNK_VOLUME)))
+      seaVis = sectionVisibility(seaChunk)
+    }
+    const n = LAYOUT_HALF / CHUNK
+    for (let cz = -n; cz < n; cz++) for (let cx = -n; cx < n; cx++) if (chunkIsSea(cx, cz)) this.world.chunks.set(chunkKey(cx, cz), seaChunk)
   }
 
   /**
-   * Build Ground: the lobby walked in before the room was joined (newWorld made it on this device, with no
-   * edits) becomes the room's. Its land does not depend on the seed (sim/ground.ts generateGround), so
+   * A player's island came or went (rooms/islands.ts): everything on it changed at once, so its chunks'
+   * edits are asked for again, and each goes in as after a reconnect (applyResync: made again in place).
+   */
+  refreshPlot(slot: number) {
+    if (!this.active || !this.remote) return
+    const [ox, oz] = cellChunk(slot)
+    const now = performance.now()
+    const flat: number[] = []
+    for (let cz = oz; cz < oz + CELL_CHUNKS; cz++)
+      for (let cx = ox; cx < ox + CELL_CHUNKS; cx++) {
+        const key = chunkKey(cx, cz)
+        this.editsIn.delete(key)
+        this.known.delete(key)
+        if (this.requested.has(key)) this.resyncing.add(key)
+        else if (!this.asked.has(key)) {
+          this.world.dropChunkEdits(cx, cz)
+          continue
+        }
+        this.asked.set(key, now)
+        flat.push(cx, cz)
+      }
+    this.retryAt = now + EDITS_RETRY_MS
+    if (flat.length) this.requestEdits?.(flat)
+  }
+
+  /**
+   * The pixel islands: the bare islands made before the room was joined (newWorld made them on this device,
+   * with no edits) become the room's. The land does not depend on the seed (worldgen generateIslands), so
    * every chunk made here is the room's as generated: the land stays on screen, each chunk in use asks the
    * server for its edits and they go in as they come (applyResync: a few blocks as live edits, a build
    * made again in place). seed: the room's (the weather's).
@@ -300,6 +357,7 @@ export default class VoxelTerrain {
 
   /** Back to the menu: forget everything. */
   stop() {
+    this.ahead = false
     this.active = false
     this.layoutOnly = false
     this.clearMeshes()
@@ -341,6 +399,7 @@ export default class VoxelTerrain {
     this.radius = r
     this.meshMargin = margin
     this.areaDirty = true
+    this.cullDirty = true
   }
   /** chunks get a mesh out to radius + meshMargin (quality preset) */
   meshMargin = 0.5
@@ -381,6 +440,12 @@ export default class VoxelTerrain {
     const cz = Math.floor(z / CHUNK)
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (this.exists(cx + dx, cz + dz) && !this.world.hasChunk(cx + dx, cz + dz)) return false
     return true
+  }
+
+  /** the builds of the chunk at (x, z) are still on their way from the room */
+  awaits(x: number, z: number) {
+    const key = chunkKey(Math.floor(x / CHUNK), Math.floor(z / CHUNK))
+    return this.asked.has(key) || this.editsIn.has(key)
   }
 
   /**
@@ -523,8 +588,8 @@ export default class VoxelTerrain {
   }
 
   /**
-   * A chunk's edits again after a reconnect (or for the first time: the lobby walked in before the room
-   * was in, goRemote): a few blocks that changed go in as live edits would (the worker remeshes only what
+   * A chunk's edits again after a reconnect (or for the first time: the islands made before the room
+   * was in, goRemote; or an island come or gone, refreshPlot): a few blocks that changed go in as live edits would (the worker remeshes only what
    * they touch). Many (a build the chunk did not have) or an edit gone (never, unless the server lost it):
    * the chunk is made again in place from the server's list, its old mesh on screen until the new one is
    * in (no hole in the land). Not made yet: made with them.
@@ -560,7 +625,8 @@ export default class VoxelTerrain {
     if (lost || changed > (this.holding ? 0 : RESYNC_BLOCKS)) {
       this.world.setChunkEdits(cx, cz, packed)
       this.sent++
-      this.worker.postMessage({ type: 'remake', cx, cz, edits: this.world.editsOf(cx, cz) })
+      const edits = this.world.editsOf(cx, cz)
+      this.worker.postMessage({ type: 'remake', cx, cz, edits }, [edits.buffer])
       return
     }
     for (const [i, id] of fresh) {
@@ -606,7 +672,7 @@ export default class VoxelTerrain {
    * The land round (x, z), for the world-entering screen: of the chunks out to `r` from the one at
    * (x, z), how many are drawn (meshed, and that mesh in its region's meshes here; or nothing to draw),
    * and of those out to r + 1.5 (what their meshes are made from), how many are made (chunks that are not
-   * part of the world, Build Ground's empty sky, are not counted). Fills and returns a reused object.
+   * made, the open sea, are not counted). Fills and returns a reused object.
    */
   landAround(x: number, z: number, r: number) {
     const s = this.land
@@ -630,6 +696,31 @@ export default class VoxelTerrain {
   }
   private land = { made: 0, madeAll: 0, near: 0, nearAll: 0 }
 
+  /**
+   * A jump to come (Visit, My Island): the land out to `r` chunks from (x, z) is made and kept beside the
+   * land round the player, so they step onto an island that is there already (landAround says when).
+   * Not drawn from here: it is past the view (cull). null: no jump any more, or made (it is the land round them now).
+   */
+  prepare(at: { x: number; z: number; r: number } | null) {
+    if (!at && !this.ahead) return
+    this.ahead = at !== null
+    if (at) {
+      this.aheadX = Math.floor(at.x / CHUNK)
+      this.aheadZ = Math.floor(at.z / CHUNK)
+      this.aheadR = at.r
+    }
+    this.areaDirty = true
+    this.worker.postMessage({ type: 'ahead', on: this.ahead, cx: this.aheadX, cz: this.aheadZ })
+  }
+  private ahead = false
+  private aheadX = 0
+  private aheadZ = 0
+  private aheadR = 0
+  /** a chunk within r + more chunks of a jump to come */
+  private isAhead(cx: number, cz: number, more: number) {
+    return this.ahead && (cx - this.aheadX) ** 2 + (cz - this.aheadZ) ** 2 <= (this.aheadR + more) ** 2
+  }
+
   update() {
     if (!this.active) return
     // a camera or view distance that is not a number would put every chunk out of range: all of them
@@ -651,35 +742,49 @@ export default class VoxelTerrain {
     const dataR2 = (R + 1.5) ** 2
     const meshR2 = (R + this.meshMargin) ** 2
     const dropR2 = (R + 2.5) ** 2
-    const want: { cx: number; cz: number; mesh: boolean; edits: [number, number][] }[] = []
+    const want: { cx: number; cz: number; mesh: boolean; edits: Uint32Array | null }[] = []
+    const handed: Transferable[] = []
     const ask: number[] = []
     const now = performance.now()
+    const need = (x: number, z: number, mesh: boolean) => {
+      const key = chunkKey(x, z)
+      const prev = this.requested.get(key)
+      if (prev === mesh) return
+      if (prev === undefined && this.remote && !this.known.has(key)) {
+        // multiplayer: the chunk's edits first, then the chunk
+        if (!this.asked.has(key) && !this.editsIn.has(key)) {
+          this.asked.set(key, now)
+          ask.push(x, z)
+        }
+        return
+      }
+      this.requested.set(key, mesh)
+      const edits = prev === undefined && this.world.chunkEdits.has(key) ? this.world.editsOf(x, z) : null
+      if (edits) handed.push(edits.buffer)
+      want.push({ cx: x, cz: z, mesh, edits })
+      if (!mesh && prev) this.disposeMesh(key)
+    }
     // whole chunk offsets (the radius may be fractional: LOW's triangle guard trims it by half a chunk)
     const span = Math.ceil(R + 2)
     for (let dz = -span; dz <= span; dz++)
       for (let dx = -span; dx <= span; dx++) {
         const d2 = dx * dx + dz * dz
         if (d2 > dataR2 || !this.exists(cx + dx, cz + dz)) continue
-        const key = chunkKey(cx + dx, cz + dz)
-        const mesh = d2 <= meshR2
-        const prev = this.requested.get(key)
-        if (prev === mesh) continue
-        if (prev === undefined && this.remote && !this.known.has(key)) {
-          // multiplayer: the chunk's edits first, then the chunk
-          if (!this.asked.has(key) && !this.editsIn.has(key)) {
-            this.asked.set(key, now)
-            ask.push(cx + dx, cz + dz)
-          }
-          continue
-        }
-        this.requested.set(key, mesh)
-        want.push({ cx: cx + dx, cz: cz + dz, mesh, edits: prev === undefined ? this.world.editsOf(cx + dx, cz + dz) : [] })
-        if (!mesh && prev) this.disposeMesh(key)
+        need(cx + dx, cz + dz, d2 <= meshR2 || this.isAhead(cx + dx, cz + dz, 0))
+      }
+    // (a jump to come: the land there too, what the player's own round has already left out)
+    const far = this.ahead ? Math.ceil(this.aheadR + 1.5) : -1
+    for (let dz = -far; dz <= far; dz++)
+      for (let dx = -far; dx <= far; dx++) {
+        const x = this.aheadX + dx
+        const z = this.aheadZ + dz
+        if (!this.isAhead(x, z, 1.5) || (x - cx) ** 2 + (z - cz) ** 2 <= dataR2 || !this.exists(x, z)) continue
+        need(x, z, this.isAhead(x, z, 0))
       }
     const drop: number[] = []
     for (const key of this.requested.keys()) {
       const [kx, kz] = chunkOf(key)
-      if ((kx - cx) ** 2 + (kz - cz) ** 2 <= dropR2) continue
+      if ((kx - cx) ** 2 + (kz - cz) ** 2 <= dropR2 || this.isAhead(kx, kz, 2.5)) continue
       drop.push(key)
     }
     for (const key of drop) {
@@ -693,13 +798,13 @@ export default class VoxelTerrain {
       for (const key of this.known) {
         if (this.requested.has(key)) continue
         const [kx, kz] = chunkOf(key)
-        if ((kx - cx) ** 2 + (kz - cz) ** 2 <= dropR2) continue
+        if ((kx - cx) ** 2 + (kz - cz) ** 2 <= dropR2 || this.isAhead(kx, kz, 2.5)) continue
         this.known.delete(key)
         this.world.dropChunkEdits(kx, kz)
       }
       for (const key of this.asked.keys()) {
         const [kx, kz] = chunkOf(key)
-        if ((kx - cx) ** 2 + (kz - cz) ** 2 > dropR2) this.asked.delete(key)
+        if ((kx - cx) ** 2 + (kz - cz) ** 2 > dropR2 && !this.isAhead(kx, kz, 2.5)) this.asked.delete(key)
       }
       if (ask.length) {
         this.retryAt = now + EDITS_RETRY_MS
@@ -709,7 +814,7 @@ export default class VoxelTerrain {
     if (drop.length) this.worker.postMessage({ type: 'drop', keys: drop })
     if (want.length) {
       this.sent++
-      this.worker.postMessage({ type: 'want', chunks: want })
+      this.worker.postMessage({ type: 'want', chunks: want }, handed)
     }
   }
 
@@ -827,7 +932,7 @@ export default class VoxelTerrain {
     return [make(a.index, a.bands, material), make(a.cutIndex, a.cutBands, cutMaterial)]
   }
 
-  private visOf = (cx: number, cz: number) => this.chunkVis.get(chunkKey(cx, cz))
+  private visOf = (cx: number, cz: number) => this.chunkVis.get(chunkKey(cx, cz)) ?? (!this.layoutOnly ? undefined : !chunkInLayout(cx, cz) ? NO_VIS : chunkIsSea(cx, cz) ? seaVis! : undefined)
 
   /**
    * Cave culling: when the camera enters another section or the terrain changed, find the sections it
@@ -857,6 +962,7 @@ export default class VoxelTerrain {
     this.cullDirty = false
     this.rangesDirty = false
     const r = this.cullR
+    const meshR2 = (this.radius + this.meshMargin) ** 2
     const on = this.cullOn
     const ccx = k[0]
     const ccz = k[2]
@@ -873,12 +979,10 @@ export default class VoxelTerrain {
           for (let dx = 0; dx < REGION; dx++) {
             const ox = rx * REGION + dx - ccx
             const oz = rz * REGION + dz - ccz
-            // outside the searched area: drawn whole (to be safe)
-            if (ox < -r || ox > r || oz < -r || oz > r) {
-              lo = 0
-              hi = SECTIONS - 1
-              continue
-            }
+            // past the view distance: not drawn. The island just left (the worker takes its meshes away a
+            // moment later: 60k triangles in the fog on LOW, 2026-12-28), one made ahead of a jump, and
+            // what the triangle guard has just left out
+            if (ox * ox + oz * oz > meshR2) continue
             const col = ((ox + r) * side + (oz + r)) * SECTIONS
             for (let s = 0; s < SECTIONS; s++)
               if (seen[col + s]) {
@@ -902,16 +1006,28 @@ export default class VoxelTerrain {
    * the turn, no view holds more. A region round the camera counts in every look. The triangle guard
    * (main.ts) keeps this within the budget, not only the view of the moment: a turn towards a busy
    * build never draws past it. Called a few times a second (no allocation).
+   * radius: what it would be with the view distance pulled in to this many chunks.
    */
-  busiestView(x: number, z: number, halfFov: number) {
+  busiestView(x: number, z: number, halfFov: number, radius = this.radius) {
     lookSums.fill(0)
     lookFrom.x = x
     lookFrom.z = z
+    lookFrom.cx = Math.floor(x / CHUNK)
+    lookFrom.cz = Math.floor(z / CHUNK)
+    lookFrom.now2 = (this.radius + this.meshMargin) ** 2
+    lookFrom.then2 = (Math.min(radius, this.radius) + this.meshMargin) ** 2
     lookFrom.reach = Math.min(Math.PI, halfFov + Math.PI / LOOKS)
     this.regions.forEach(addToLooks)
     let most = 0
     for (let k = 0; k < LOOKS; k++) if (lookSums[k] > most) most = lookSums[k]
     return most
+  }
+
+  /** the widest view distance (in half chunks down from now, at least `floor`) whose busiest view holds at most `most` triangles */
+  radiusFor(most: number, floor: number, x: number, z: number, halfFov: number) {
+    let r = this.radius
+    while (r > floor && this.busiestView(x, z, halfFov, r) > most) r -= 0.5
+    return Math.max(floor, r)
   }
 
   /** a chunk lost its mesh (the worker hears it too, and updates its region) */

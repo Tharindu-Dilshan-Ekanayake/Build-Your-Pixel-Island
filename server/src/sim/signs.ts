@@ -55,12 +55,21 @@ export class SignStore {
 
   load(entries: unknown) {
     this.signs.clear()
-    if (!Array.isArray(entries)) return
+    this.add(entries)
+  }
+
+  /** more signs from a save (one island's); returns their keys */
+  add(entries: unknown) {
+    const added: string[] = []
+    if (!Array.isArray(entries)) return added
     for (const e of entries) {
       if (!Array.isArray(e) || typeof e[0] !== 'string' || !/^-?\d+,-?\d+,-?\d+$/.test(e[0])) continue
       const lines = cleanSign(e[1])
-      if (lines && lines.some(Boolean)) this.signs.set(e[0], lines)
+      if (!lines || !lines.some(Boolean)) continue
+      this.signs.set(e[0], lines)
+      added.push(e[0])
     }
+    return added
   }
 
   toJSON(): [string, string[]][] {

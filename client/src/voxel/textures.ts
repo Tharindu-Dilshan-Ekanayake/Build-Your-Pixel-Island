@@ -2659,6 +2659,12 @@ const online = (x: number, y: number, x0: number, y0: number, x1: number, y1: nu
   const t = Math.min(1, Math.max(0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
   return Math.hypot(x - x0 - dx * t, y - y0 - dy * t) < 0.62
 }
+/** a neon sign cut out of the air: its edge a bright tube, its colour inside */
+const neonShape = (t: Tile, on: (x: number, y: number) => boolean, c: Rgb, bright: Rgb) =>
+  t.each((x, y) => (!on(x, y) ? null : on(x - 1, y) && on(x + 1, y) && on(x, y - 1) && on(x, y + 1) ? shade(c, 0.94 + hash(x, y, 3245) * 0.08) : bright))
+/** a houseplant's leaves (middle, half width and height, where its slits start); a little tree's clouds of blossom */
+const MONSTERA: [number, number, number, number, number][] = [[8, 3, 3.4, 3.2, 1], [3.6, 7, 3.2, 3, 2], [12, 8.4, 3.2, 3, 0]]
+const BONSAI: [number, number, number, number][] = [[5, 6, 4.4, 2.6], [11.5, 5, 3.8, 2.6], [8, 2.6, 3.6, 2.2]]
 const bikeAt = (x: number, y: number): Rgb | null => {
   // the frame (painted): fork, down tube, top tube, seat tube, chain stays
   const frame = online(x, y, 3, 12, 4, 5) || online(x, y, 4, 6, 8, 12) || online(x, y, 4, 6, 10, 6) || online(x, y, 8, 12, 10, 6) || online(x, y, 8, 12, 12, 12) || online(x, y, 10, 6, 12, 12)
@@ -3025,7 +3031,454 @@ Object.assign(P, {
       return y === 15 ? grey(90) : plasticAt(x, y)
     }),
   shelter_glass: (t: Tile) => t.each((x, y) => (x === 0 || x === 15 || y >= 15 || y <= 2 ? [70, 74, 82] : (x + y) % 9 < 2 ? [226, 240, 246] : null)),
-  camera_front: (t: Tile) => t.each((x, y) => (inBox(x, y, 7, 3, 8, 4) ? [24, 26, 34] : y === 5 && x === 9 ? [255, 60, 50] : inBox(x, y, 6, 2, 9, 5) ? grey(70) : plasticAt(x, y)))
+  camera_front: (t: Tile) => t.each((x, y) => (inBox(x, y, 7, 3, 8, 4) ? [24, 26, 34] : y === 5 && x === 9 ? [255, 60, 50] : inBox(x, y, 6, 2, 9, 5) ? grey(70) : plasticAt(x, y))),
+  // ---- 2026-12-28: more walls and floors
+  // a tower's glass: slim steel lines, the sky and a cloud in it
+  skyscraper_glass: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || x === 8) return [54, 66, 84]
+      if (y === 15) return [40, 50, 66]
+      if (y === 0) return [150, 186, 214]
+      const u = x & 7
+      if (u + y === 9 || u + y === 10) return [186, 220, 240]
+      return mix([112, 170, 214], [38, 84, 138], (y + (x >> 3) * 2) / 17)
+    }),
+  // steel left to rust: orange and brown clouds, a joint, two rivets
+  corten_steel: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || y === 0) return [92, 44, 24]
+      if ((x === 2 || x === 13) && (y === 2 || y === 13)) return [206, 122, 74]
+      return shade(mix([124, 60, 30], [190, 98, 46], fbm(x, y, 3120)), 0.92 + hash(x, y, 3123) * 0.14 - (hash(x, 0, 3124) > 0.8 ? 0.08 : 0))
+    }),
+  perforated_metal: (t: Tile) =>
+    t.each((x, y) => {
+      const u = (x + ((y >> 2) & 1) * 2) & 3
+      const v = y & 3
+      if (u >= 1 && u <= 2 && v >= 1 && v <= 2) return v === 1 ? [30, 32, 38] : [48, 50, 58]
+      return grey(168 + hash(0, y, 3126) * 12 + (v === 3 ? 18 : 0))
+    }),
+  // white waves standing out of the wall
+  wave_panel: (t: Tile) =>
+    t.each((x, y) => {
+      const p = (((x + Math.sin((y / 16) * Math.PI * 2) * 2) % 4) + 4) % 4
+      return shade([240, 240, 236], p < 1 ? 0.7 : p < 2 ? 0.86 : p < 3 ? 1 : 0.94)
+    }),
+  // folded triangles, each side in its own light
+  geometric_panel: (t: Tile) =>
+    t.each((x, y) => {
+      const u = x & 7
+      const v = y & 7
+      const flip = ((x >> 3) + (y >> 3)) & 1
+      const d = flip ? 7 - u : u
+      return d === v ? grey(250) : d > v ? shade([214, 218, 224], 1 - (d - v) * 0.02) : shade([158, 164, 176], 1 - (v - d) * 0.025)
+    }),
+  // dark wood in one sheet, two brass lines let into it
+  walnut_panel: (t: Tile) =>
+    t.each((x, y) => {
+      if (y === 5 || y === 13) return [214, 172, 92]
+      if (y === 6 || y === 14) return [54, 34, 22]
+      const ring = Math.sin((y + vnoise(x * 0.5, y, 4, 3130) * 5) * 1.5) * 0.06
+      return shade([112, 72, 46], 0.92 + ring + vnoise(x * 0.4, y * 2, 4, 3131) * 0.14)
+    }),
+  bamboo_panel: (t: Tile) =>
+    t.each((x, y) => {
+      const k = x >> 2
+      const u = x & 3
+      if (u === 3) return [126, 104, 50]
+      if (y === ((k * 5 + 3) & 15)) return [150, 122, 58]
+      return shade([222, 194, 112], (u === 0 ? 0.9 : u === 1 ? 1.06 : 0.97) - hash(k, 0, 3133) * 0.1)
+    }),
+  // smooth cement worked with a trowel: no joints at all
+  microcement: (t: Tile) => t.each((x, y) => shade([178, 176, 172], 0.9 + vnoise(x, y, 8, 3135) * 0.12 + vnoise(x, y, 4, 3136) * 0.05)),
+  concrete_light_strip: (t: Tile) =>
+    t.each((x, y) => {
+      if (y === 7 || y === 8) return [255, 246, 220]
+      if (y === 6 || y === 9) return [232, 206, 158]
+      return shade([92, 94, 100], 0.92 + fbm(x, y, 3138) * 0.16 + Math.max(0, 0.22 - Math.abs(y - 7.5) * 0.04))
+    }),
+  // honey stone with a lamp behind it
+  backlit_onyx: (t: Tile) =>
+    t.each((x, y) => {
+      const n = vnoise(x, y, 8, 3140) + vnoise(x, y, 4, 3141) * 0.5
+      const band = Math.abs((((n * 9 + y * 0.35) % 2) + 2) % 2 - 1)
+      return band < 0.16 ? [198, 112, 44] : mix([246, 186, 92], [255, 240, 196], band)
+    }),
+  green_marble: (t: Tile) => t.each((x, y) => veinedAt(x, y, [28, 84, 66], [206, 226, 208], [72, 138, 112], 3145)),
+  // light oak laid in arrows
+  chevron_floor: (t: Tile) =>
+    t.each((x, y) => {
+      const half = x >> 3
+      const d = (half ? y - (x - 8) + 16 : y - (7 - x) + 16) & 15
+      if (x === 0 || x === 8) return [150, 112, 70]
+      if ((d & 3) === 0) return [158, 120, 76]
+      return shade([216, 176, 122], 0.88 + hash(d >> 2, half, 3148) * 0.17 + hash(x, y, 3149) * 0.04)
+    }),
+  checkered_marble: (t: Tile) =>
+    t.each((x, y) => {
+      const dark = ((x >> 3) + (y >> 3)) & 1
+      if ((x & 7) === 0 || (y & 7) === 0) return dark ? [64, 66, 72] : [214, 214, 210]
+      const v = vnoise(x, y, 4, 3151)
+      return dark ? (v > 0.88 ? [84, 86, 94] : shade([36, 37, 42], 0.9 + v * 0.3)) : v > 0.76 ? [186, 188, 192] : shade([240, 239, 235], 0.95 + v * 0.06)
+    }),
+  // a night sky underfoot
+  galaxy_floor: (t: Tile) =>
+    t.each((x, y) => {
+      const s = hash(x, y, 3153)
+      if (s > 0.965) return [255, 255, 255]
+      if (s > 0.93) return [170, 200, 255]
+      const n = fbm(x, y, 3154)
+      return n > 0.52 ? mix([64, 36, 120], [206, 78, 176], (n - 0.52) * 3) : mix([12, 12, 34], [44, 36, 104], n * 1.7)
+    }),
+  // a wall of coloured lamps: the colours run on from block to block
+  rgb_led_wall: (t: Tile) =>
+    t.each((x, y) => {
+      if ((x & 3) === 3 || (y & 3) === 3) return [20, 20, 28]
+      const c = neonHue(((x >> 2) + (y >> 2)) / 4)
+      return (x & 3) === 1 && (y & 3) === 1 ? mix(c, [255, 255, 255], 0.55) : c
+    }),
+  hologram_panel: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || y === 0 || x === 15 || y === 15) return [170, 250, 255]
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      const line = y & 1 ? 1 : 0.76
+      if (Math.abs(d - 5) < 0.55 || (x === 7 && d < 5) || (y === 7 && d < 5) || (Math.abs(Math.abs(x - 7.5) - 2.6) < 0.5 && d < 4.6)) return shade([140, 250, 255], line)
+      return shade(mix([18, 96, 128], [10, 40, 74], d / 11), line)
+    }),
+  // stones in a cage of wire
+  gabion_wall: (t: Tile) => {
+    const c = cells(12, 3160)
+    t.each((x, y) => {
+      if (x === 0 || y === 0 || x === 8 || y === 8) return [150, 156, 162]
+      const v = c(x, y)
+      if (v.d2 - v.d1 < 1) return [44, 44, 48]
+      return shade(mix([168, 160, 148], [118, 122, 130], hash(v.id, 0, 3161)), 0.86 + hash(v.id, 1, 3162) * 0.2 - (v.dx + v.dy) * 0.03)
+    })
+  },
+  // four rings of concrete, open between
+  breeze_block: (t: Tile) =>
+    t.each((x, y) => {
+      const u = (x & 7) - 3.5
+      const v = (y & 7) - 3.5
+      const d = Math.hypot(u, v)
+      if (Math.max(Math.abs(u), Math.abs(v)) > 3) return shade([214, 210, 202], v < 0 ? 1 : 0.84)
+      if (d > 2.3 && d < 3.6) return shade([226, 222, 214], v < 0 ? 1.02 : 0.86)
+      return null
+    }),
+  // ---- 2026-12-28: more things
+  // (rows 7..12) the keys of a laptop, its touch pad
+  laptop_keys: (t: Tile) => t.each((x, y) => (y >= 7 && y <= 10 && x >= 5 && x <= 10 ? ((x + y) & 1 ? [40, 42, 48] : [66, 68, 76]) : y >= 11 && y <= 12 && x >= 7 && x <= 8 ? [150, 154, 162] : [198, 202, 208])),
+  // (rows 0..4) lines of code on a dark screen
+  laptop_screen: (t: Tile) =>
+    t.each((x, y) => {
+      if (x <= 4 || x >= 11 || y === 0 || y >= 4) return [40, 42, 48]
+      return y === 1 ? (x <= 7 ? [255, 122, 170] : [22, 26, 40]) : y === 2 ? (x === 5 ? [22, 26, 40] : x <= 9 ? [110, 230, 255] : [22, 26, 40]) : x <= 8 ? [150, 246, 140] : [22, 26, 40]
+    }),
+  // a round clock: twelve marks, ten past ten
+  clock_face: (t: Tile) =>
+    t.each((x, y) => {
+      const u = x - 7.5
+      const v = y - 7.5
+      const d = Math.hypot(u, v)
+      if (d > 5.8) return null
+      if (d > 4.7) return [38, 40, 46]
+      if (online(x, y, 7.5, 7.5, 5, 5.6) || online(x, y, 7.5, 7.5, 10.6, 4.6)) return [30, 32, 38]
+      if (d > 3.6 && (Math.abs(u) < 0.6 || Math.abs(v) < 0.6)) return [232, 80, 60]
+      return [246, 246, 242]
+    }),
+  round_mirror: (t: Tile) =>
+    t.each((x, y) => {
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      if (d > 6.4) return null
+      if (d > 5.3) return [214, 172, 92]
+      const g = x - y
+      return g > 1 && g < 5 ? [240, 249, 252] : mix([160, 192, 208], [212, 230, 238], (15 - y) / 15)
+    }),
+  abstract_art: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 1 || x === 14 || y === 1 || y === 14) return [36, 36, 40]
+      if (Math.hypot(x - 10, y - 5) < 2.7) return [240, 120, 60]
+      if (y > 9 + Math.sin(x * 0.7) * 1.6) return y > 12 ? [24, 62, 84] : [40, 116, 130]
+      return Math.abs(x + y - 11) < 0.6 ? [214, 172, 92] : x < 6 ? [236, 206, 188] : [248, 240, 226]
+    }),
+  // a glass door, bottles on their racks in a warm light
+  wine_front: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || x === 15 || y === 0 || y === 15) return [34, 36, 42]
+      if (x === 13 && y >= 5 && y <= 10) return [200, 204, 210]
+      if (y === 1) return [255, 226, 160]
+      if (y % 4 === 1) return [122, 82, 50]
+      const b = Math.hypot((x % 3) - 1, (y % 4) - 3)
+      return x <= 12 && b < 1.2 ? (b < 0.6 ? [214, 172, 92] : [96, 22, 44]) : [84, 56, 40]
+    }),
+  // (seen from above, rows 9..14)
+  piano_keys: (t: Tile) => t.each((x, y) => (y <= 11 && (x % 7 === 1 || x % 7 === 3 || x % 7 === 6) ? [26, 26, 30] : (x & 1) === 0 ? [250, 250, 246] : [226, 226, 222])),
+  rattan: (t: Tile) => t.each((x, y) => shade([206, 164, 104], ((x >> 1) + (y >> 1)) & 1 ? ((x & 1) === 0 ? 1.06 : 0.92) : (y & 1) === 0 ? 0.84 : 0.72)),
+  vacuum_top: (t: Tile) =>
+    t.each((x, y) => {
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      if (d < 1.4) return [90, 236, 255]
+      if (d > 3 && d < 3.8) return [120, 124, 132]
+      return shade([232, 234, 238], y < 7 ? 1 : 0.94)
+    }),
+  // a ring of light, a phone in the middle
+  ring_light: (t: Tile) =>
+    t.each((x, y) => {
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      if (d < 6.5 && d > 4.1) return d > 4.7 && d < 6 ? [255, 252, 240] : [226, 226, 230]
+      return x >= 6 && x <= 9 && y >= 4 ? (y >= 9 ? [44, 46, 52] : x === 6 || x === 9 ? [30, 32, 38] : [120, 190, 255]) : null
+    }),
+  // water running down a lit wall
+  water_wall: (t: Tile) =>
+    t.each((x, y) => {
+      if (y >= 14) return hash(x, y, 3170) > 0.4 ? [240, 252, 255] : [150, 220, 240]
+      const s = hash(x, 0, 3171)
+      const f = (y + Math.floor(s * 16)) & 7
+      return f < 2 && s > 0.35 ? [206, 242, 255] : shade(mix([38, 118, 176], [92, 196, 226], s), 0.9 + (f & 3) * 0.05)
+    }),
+  // a steel rail over five thin cables
+  cable_railing: (t: Tile) => t.each((x, y) => (y <= 1 ? (y === 0 ? [220, 224, 230] : [150, 156, 164]) : x === 0 || x === 15 ? [120, 126, 134] : y % 3 === 1 ? [186, 192, 200] : null)),
+  // ---- 2026-12-28, the second lot: walls and floors
+  pink_marble: (t: Tile) => t.each((x, y) => veinedAt(x, y, [240, 196, 200], [214, 168, 96], [250, 226, 226], 3201)),
+  // cut crystal: diamonds, each of four sides in its own light
+  crystal_wall: (t: Tile) =>
+    t.each((x, y) => {
+      const u = (x & 7) - 3.5
+      const v = (y & 7) - 3.5
+      const d = Math.abs(u) + Math.abs(v)
+      if (d > 3.6 && d < 4.6) return [250, 254, 255]
+      const out = d >= 4.6
+      const side = (u < 0 ? 0 : 1) + (v < 0 ? 0 : 2)
+      return shade([[196, 236, 250], [148, 206, 238], [126, 186, 226], [92, 152, 206]][out ? 3 - side : side] as Rgb, out ? 0.92 : 1.02)
+    }),
+  // round scales in rows, sea green, a gold edge under each
+  fish_scale_tiles: (t: Tile) => {
+    const SCALE = ['#######G', '#######G', 'G#####G.', '.GGGGG..']
+    t.each((x, y) => {
+      let row = y >> 2
+      let u = x + (row & 1) * 4
+      const c = SCALE[y & 3][u & 7]
+      if (c === 'G') return [226, 188, 108]
+      // between two scales the row under them shows
+      if (c === '.') u = x + (++row & 1) * 4
+      const own = c === '#'
+      return shade(mix([24, 122, 134], [74, 196, 184], hash((u & 15) >> 3, row & 3, 3205)), own ? 0.98 + (y & 3) * 0.05 + ((u & 7) === 2 && (y & 3) === 1 ? 0.2 : 0) : 0.8)
+    })
+  },
+  // a tower's glass as the sun goes down
+  sunset_glass: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || x === 8) return [74, 52, 72]
+      if (y === 15) return [52, 38, 60]
+      if (y === 0) return [255, 226, 176]
+      const u = x & 7
+      if (u + y === 9 || u + y === 10) return [255, 236, 204]
+      const f = (y + (x >> 3) * 2) / 17
+      return f < 0.5 ? mix([255, 190, 112], [240, 116, 110], f * 2) : mix([240, 116, 110], [108, 62, 140], (f - 0.5) * 2)
+    }),
+  // northern lights behind glass (it runs on sideways)
+  aurora_panel: (t: Tile) =>
+    t.each((x, y) => {
+      const top = 4 + Math.sin((x / 16) * Math.PI * 2) * 2.4
+      const low = 9 + Math.sin((x / 16) * Math.PI * 4 + 1) * 1.8
+      const a = Math.max(0, 1 - Math.abs(y - top) / 3.4)
+      const b = Math.max(0, 1 - Math.abs(y - low) / 4)
+      const base: Rgb = [18, 26, 62]
+      if (hash(x, y, 3209) > 0.975 && a + b < 0.4) return [230, 240, 255]
+      return mix(mix(base, [196, 92, 236], a * 0.9), [74, 246, 176], b * 0.9)
+    }),
+  // two neon waves on a dark wall: side by side, one long line
+  neon_wave_panel: (t: Tile) =>
+    t.each((x, y) => {
+      const a = Math.abs(y - 5 - Math.sin((x / 16) * Math.PI * 2) * 2.6)
+      const b = Math.abs(y - 11 + Math.sin((x / 16) * Math.PI * 2) * 2.6)
+      if (a < 0.7) return [255, 214, 244]
+      if (b < 0.7) return [206, 250, 255]
+      const glow = mix(mix([26, 24, 38], [236, 60, 176], Math.max(0, 0.75 - a * 0.28)), [40, 190, 240], Math.max(0, 0.75 - b * 0.28))
+      return glow
+    }),
+  // six-sided cells lit from behind
+  honeycomb_light: (t: Tile) =>
+    t.each((x, y) => {
+      const [joint, id] = hexAt(x, y)
+      if (joint) return [58, 40, 26]
+      return shade(mix([255, 176, 58], [255, 232, 150], hash(id, 0, 3212)), 0.96 + vnoise(x, y, 4, 3213) * 0.08)
+    }),
+  gold_mosaic: (t: Tile) =>
+    t.each((x, y) => {
+      if ((x & 3) === 3 || (y & 3) === 3) return [150, 126, 84]
+      const h = hash(x >> 2, y >> 2, 3215)
+      const c: Rgb = h > 0.62 ? [250, 206, 96] : h > 0.32 ? [246, 238, 216] : [206, 154, 62]
+      return (x & 3) === 0 && (y & 3) === 0 ? shade(c, 1.12) : c
+    }),
+  // long thin bricks (painted: a light texture)
+  slim_bricks: (t: Tile) =>
+    t.each((x, y) => {
+      const row = y >> 1
+      if ((y & 1) === 1) return hash(x, y, 3217) > 0.5 ? grey(176) : grey(168)
+      const u = (x + [0, 5, 11, 7, 2, 13, 4, 9][row]) & 15
+      return u === 15 || u === 7 ? grey(172) : grey(214 + hash(u >> 3, row, 3218) * 34 + hash(x, y, 3219) * 6)
+    }),
+  // sand raked in long waves (put your own stones on it)
+  zen_sand: (t: Tile) =>
+    t.each((x, y) => {
+      const v = (y + 16 + Math.sin((x / 16) * Math.PI * 2) * 1.7) % 4
+      return shade([236, 226, 202], (v < 1 ? 0.8 : v < 2 ? 1.05 : 0.96) + hash(x, y, 3221) * 0.05)
+    }),
+  // stitched leather with a button in every hollow (painted: a light texture)
+  quilted_leather: (t: Tile) =>
+    t.each((x, y) => {
+      const u = (x & 7) - 3.5
+      const v = (y & 7) - 3.5
+      const d = Math.abs(u) + Math.abs(v)
+      if (((x & 7) === 7 || (x & 7) === 0) && ((y & 7) === 7 || (y & 7) === 0)) return grey((x & 7) === 7 && (y & 7) === 7 ? 236 : 150)
+      if (d > 3.4 && d < 4.4) return grey(176)
+      return grey(244 - (d < 3.5 ? d * 9 : (8 - d) * 9) + (v < 0 ? 6 : -4))
+    }),
+  // big pavers, moss in the joints
+  mossy_pavers: (t: Tile) =>
+    t.each((x, y) => {
+      const u = x & 7
+      const v = y & 7
+      if (u === 7 || v === 7 || ((u === 0 || v === 0) && hash(x, y, 3225) > 0.66)) return shade([92, 146, 62], 0.78 + hash(x, y, 3226) * 0.42)
+      return shade([186, 184, 178], 0.9 + vnoise(x, y, 4, 3227) * 0.12 + hash(x >> 3, y >> 3, 3228) * 0.06)
+    }),
+  // a star of light and dark wood let into the floor
+  star_parquet: (t: Tile) =>
+    t.each((x, y) => {
+      const u = x - 7.5
+      const v = y - 7.5
+      const a = Math.abs(u)
+      const b = Math.abs(v)
+      const m = Math.max(a, b)
+      const n = Math.min(a, b)
+      if (m > 7) return [96, 60, 36]
+      if (m + n * 1.7 < 7.4) return shade((u > 0) === (v > 0) === a > b ? [232, 190, 128] : [152, 96, 56], 0.94 + hash(x, y, 3230) * 0.08)
+      if (n > 1 && m < 6 && m - n < 2.6 && m + n < 9.4) return shade((a > b) === (u > 0) ? [196, 140, 84] : [116, 72, 44], 0.94 + hash(x, y, 3231) * 0.08)
+      return shade([92, 58, 38], 0.92 + vnoise(x, y * 0.4, 4, 3232) * 0.16)
+    }),
+  // a pool's wall: small blue tiles, a round lamp under the water
+  pool_light: (t: Tile) =>
+    t.each((x, y) => {
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      if (d < 3) return d < 1.8 ? [255, 255, 255] : [206, 250, 255]
+      if (d < 4) return [226, 232, 238]
+      const c: Rgb = (x & 3) === 3 || (y & 3) === 3 ? [150, 224, 236] : mix([36, 150, 206], [88, 200, 230], hash(x >> 2, y >> 2, 3235))
+      return mix(c, [220, 252, 255], Math.max(0, 0.5 - (d - 4) * 0.1))
+    }),
+  // roses and daisies all over a green wall
+  flower_wall: (t: Tile) => {
+    const c = cells(11, 3240)
+    const PETALS: Rgb[] = [[246, 150, 184], [252, 246, 242], [232, 92, 138], [250, 204, 176], [208, 160, 236]]
+    t.each((x, y) => {
+      const v = c(x, y)
+      const r = Math.hypot(v.dx, v.dy)
+      if (r > 2.5 || v.d2 - v.d1 < 0.5) return shade([70, 132, 62], 0.72 + hash(x, y, 3241) * 0.5)
+      const p = PETALS[v.id % PETALS.length]
+      if (r < 0.8) return v.id % 5 === 1 ? [250, 206, 74] : shade(p, 0.72)
+      return shade(p, 1.06 - r * 0.07 + (v.dx + v.dy) * -0.02)
+    })
+  },
+  // ---- the second lot: things
+  // strings of cut glass beads
+  crystal_drop: (t: Tile) =>
+    t.each((x, y) => {
+      const k = (y + ((x >> 1) & 1) * 2) & 3
+      if (k === 3) return (x & 1) === 0 ? [146, 196, 238] : null
+      return (x & 1) === 0 ? (k === 0 ? [255, 255, 255] : [208, 238, 255]) : k === 1 ? [132, 188, 238] : [184, 222, 250]
+    }),
+  neon_heart: (t: Tile) => neonShape(t, (x, y) => ['..###...###..', '.#####.#####.', '#############', '#############', '#############', '.###########.', '..#########..', '...#######...', '....#####....', '.....###.....', '......#......'][y - 3]?.[x - 1] === '#', [255, 70, 130], [255, 224, 236]),
+  neon_palm: (t: Tile) =>
+    t.each((x, y) => {
+      const trunk = online(x, y, 7, 15, 9, 7)
+      const leaf = online(x, y, 9, 6, 3, 8) || online(x, y, 9, 6, 3, 4) || online(x, y, 9, 6, 6, 1) || online(x, y, 9, 6, 12, 1) || online(x, y, 9, 6, 15, 4) || online(x, y, 9, 6, 14, 9)
+      return leaf ? (x + y) % 3 === 0 ? [206, 255, 222] : [74, 246, 140] : trunk ? (y & 1 ? [255, 170, 214] : [255, 104, 186]) : null
+    }),
+  neon_bolt: (t: Tile) => neonShape(t, (x, y) => ['......####', '.....####.', '....####..', '...####...', '..########', '.########.', '....####..', '...####...', '..####....', '.###......', '##........'][y - 2]?.[x - 3] === '#', [255, 206, 40], [255, 250, 200]),
+  // warm bulbs on a cord that hangs down in the middle of each block (rows 0..8: the top half)
+  string_lights: (t: Tile) =>
+    t.each((x, y) => {
+      const cord = 1 + Math.round(Math.sin(((x + 0.5) / 16) * Math.PI) * 3)
+      if (y === cord) return [48, 44, 42]
+      const bulb = (x - 2) % 4 <= 1 && x >= 2
+      const top = 1 + Math.round(Math.sin(((((x - 2) >> 2) * 4 + 3) / 16) * Math.PI) * 3)
+      if (bulb && y > top && y <= top + 3) return y === top + 1 ? [96, 78, 60] : y === top + 2 ? [255, 244, 200] : [255, 206, 112]
+      return null
+    }),
+  // big leaves with slits in them
+  monstera: (t: Tile) =>
+    t.each((x, y) => {
+      for (const [cx, cy, rx, ry, s] of MONSTERA) {
+        const u = (x - cx) / rx
+        const v = (y - cy) / ry
+        if (u * u + v * v > 1) continue
+        if (Math.abs(u) > 0.42 && (y - s) % 3 === 0) continue
+        return Math.abs(x - cx) < 0.6 ? [150, 206, 110] : shade([38, 124, 62], 0.84 + hash(x, y, 3250) * 0.2 + (v < 0 ? 0.14 : 0))
+      }
+      return online(x, y, 7.5, 15, 4, 7) || online(x, y, 7.5, 15, 11, 9) || online(x, y, 7.5, 15, 8, 4) ? [74, 128, 62] : null
+    }),
+  // a bent little trunk under clouds of blossom
+  cherry_bonsai: (t: Tile) =>
+    t.each((x, y) => {
+      for (const [cx, cy, rx, ry] of BONSAI) if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1 && hash(x, y, 3252) > 0.08) return hash(x, y, 3253) > 0.7 ? [255, 236, 242] : hash(x, y, 3254) > 0.5 ? [250, 176, 204] : [234, 134, 176]
+      return online(x, y, 7, 15, 9, 11) || online(x, y, 9, 11, 6, 8) || online(x, y, 8, 10, 12, 7) || online(x, y, 8, 15, 10, 11) ? [104, 68, 46] : null
+    }),
+  // an arch of white flowers with a pink heart
+  orchid: (t: Tile) =>
+    t.each((x, y) => {
+      for (const [cx, cy] of [[5, 3], [8, 2], [11, 4], [13, 7]]) {
+        const d = Math.abs(x - cx) + Math.abs(y - cy)
+        if (d === 0) return [226, 84, 160]
+        if (d <= 1 || (Math.abs(x - cx) === 1 && Math.abs(y - cy) === 1)) return d === 1 ? [252, 246, 250] : [240, 214, 232]
+      }
+      if (online(x, y, 7, 15, 6, 6) || online(x, y, 6, 6, 9, 3) || online(x, y, 9, 3, 13, 6)) return [104, 150, 70]
+      return (y >= 12 && online(x, y, 7, 15, 2, 12)) || (y >= 11 && online(x, y, 7, 15, 13, 12)) ? [64, 134, 66] : null
+    }),
+  // two ovens in one front, the lower one lit
+  oven_front: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || x === 15 || y === 0 || y === 15) return [70, 74, 82]
+      if (y === 1) return x >= 6 && x <= 9 ? [110, 230, 255] : [30, 32, 38]
+      if (y === 2 || y === 9) return x >= 2 && x <= 13 ? [214, 218, 224] : [44, 46, 52]
+      if (y >= 11 && y <= 13 && x >= 3 && x <= 12) return y === 13 ? [255, 214, 120] : (x & 1) === 0 ? [250, 160, 66] : [226, 122, 46]
+      if (y >= 4 && y <= 6 && x >= 3 && x <= 12) return x - y > 2 && x - y < 5 ? [96, 104, 118] : [32, 34, 42]
+      return [44, 46, 52]
+    }),
+  // a glass side with two rings of coloured light (the box is 8 wide: columns 4..11; 12 deep: 2..13)
+  gaming_pc: (t: Tile) =>
+    t.each((x, y) => {
+      if (y <= 1 || y === 15) return [34, 36, 42]
+      for (const cy of [5, 11]) {
+        const d = Math.hypot(x - 7.5, y - cy)
+        if (d < 2.9 && d > 1.8) return neonHue(Math.atan2(y - cy, x - 7.5) / (Math.PI * 2) + 0.5)
+        if (d < 1) return [220, 226, 236]
+        if (d <= 1.8) return [52, 56, 68]
+      }
+      return y === 8 ? [120, 90, 255] : x === 3 || x === 12 ? [64, 230, 220] : [22, 24, 32]
+    }),
+  // the world as light: a ring round it
+  holo_globe: (t: Tile) =>
+    t.each((x, y) => {
+      const u = x - 7.5
+      const v = y - 6.5
+      const d = Math.hypot(u, v)
+      if (Math.abs(v - u * 0.28) < 0.5 && Math.abs(u) > 4.6) return [255, 150, 230]
+      if (d > 5.4) return y >= 13 && Math.abs(u) < (y - 11) * 0.9 && (x + y) & 1 ? [80, 200, 240] : null
+      if (d > 4.5) return [170, 250, 255]
+      if (vnoise(x, y, 4, 3260) > 0.52) return [120, 255, 206]
+      return (y & 1) === 0 ? [44, 140, 214] : [30, 104, 178]
+    }),
+  // (columns 6..9, rows 4..12) wax that rises in warm light
+  lava_lamp: (t: Tile) =>
+    t.each((x, y) => {
+      for (const [cx, cy, r] of [[7, 5, 1.1], [8.4, 8, 1.4], [7.2, 11.6, 1.9]]) if (Math.hypot(x - cx, y - cy) < r) return y < cy ? [255, 236, 150] : [255, 150, 60]
+      return mix([232, 70, 150], [150, 50, 190], y / 15)
+    }),
+  // shiny as a balloon
+  balloon: (t: Tile) =>
+    t.each((x, y) => {
+      const g = (x + y * 0.8) % 16
+      return g > 3 && g < 4.6 ? [255, 236, 244] : shade(mix([250, 74, 130], [188, 30, 96], y / 16), 1 + (g < 3 ? 0.08 : 0))
+    })
 })
 
 /**

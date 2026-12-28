@@ -1,5 +1,5 @@
 /**
- * The playable world around the local player (Build Ground: always a server's room): sends block,
+ * The playable world around the local player (a server's room, or a map on this device): sends block,
  * inventory and chest actions to the server, shows them at once (prediction), and draws carts and
  * dropped items.
  *
@@ -20,11 +20,11 @@ import { FOOD } from '../../../server/src/sim/items.ts'
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
 import { editKey } from '../../../server/src/sim/voxel.ts'
-import { isGroundGen } from '../../../server/src/sim/gens.ts'
-import { inGround } from '../../../server/src/sim/ground.ts'
+import { NO_PLOT, inEvent, isShore, mayBuild, plotAt } from '../../../server/src/sim/plots.ts'
 import LocalEffects from '../effects'
 import SignText from '../voxel/signText'
 import { BOAT_SEAT } from '../../../server/src/sim/boats.ts'
+import Rowing from './rowing'
 import { packSign, unpackSign } from '../../../server/src/sim/signs.ts'
 import Inventory, { applyInvOp, consumeForPlace, eatHeld, wearForAttack, wearForBreak, type InvOp, type Slots } from '../inventory'
 import { cleanSlots } from '../../../server/src/sim/chests.ts'
@@ -33,7 +33,7 @@ import { swapHeld, pickItemFor, HOTBAR_SIZE } from '../inventory'
 import { skyTimeOf } from '../../../server/src/sim/skyclock.ts'
 import { SUN_RISES, SUN_SETS } from '../../../server/src/sim/time.ts'
 
-/** the local lobby's hour (no room yet): midday, the sun high (main.ts sweeps the sky to the room's hour once it is in) */
+/** the hour on the islands before the room is in: midday, the sun high (main.ts sweeps the sky to the room's hour once it is in) */
 export const LOCAL_SKY_TIME = (SUN_RISES + SUN_SETS) / 2
 
 const STATS_EVERY = 5
@@ -72,7 +72,7 @@ export default class GameWorld {
     network.onSplash = (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color)
     network.onInstant = (effect, amount) => this.effects.instant(effect, amount)
     network.onSpell = (k, x, y, z) => this.onSpell?.(k, x, y, z)
-    network.onRide = mobId => this.ride(mobId)
+    network.onRide = (mobId, boat) => this.ride(mobId, boat)
     network.onCartOpen = (key, size, slots) => {
       this.chest = { key, slots: cleanSlots(slots, 54) }
       this.onCartOpen?.(size)
@@ -81,7 +81,11 @@ export default class GameWorld {
     control.onPlaceCart = (x, y, z) => this.placeCart(x, y, z)
     control.onRidePush = push => this.ridePush(push)
     control.onDismount = () => {
-      if (this.riding !== null) this.useMob(String(this.riding), MobType.cart, 0, 0)
+      if (this.riding === null) return
+      const boat = !!control.riding?.boat
+      this.useMob(this.ridingId, MobType.cart, 0, 0)
+      // (out of a boat at once: the server agrees)
+      if (boat) this.ride(null)
     }
     control.onLeaveRide = () => {
       control.onDismount?.()
@@ -96,6 +100,11 @@ export default class GameWorld {
     terrain.requestEdits = flat => network.requestChunks(flat)
     network.onChunkEdits = buf => terrain.receiveEdits(buf)
     control.mayEdit = (x, z) => this.mayEdit(x, z)
+    control.isFixed = (x, y, z) => this.onShore(x, y, z)
+    // (a boat goes on the sea from any dock: the server's seaBoat)
+    control.mayBoat = (x, z) => this.mayEdit(x, z) || (this.isles && this.online && plotAt(x, z) < 0)
+    // someone's island came with them, or went: that part of the land again
+    network.onPlot = slot => terrain.refreshPlot(slot)
     // reconnected (maybe to another room), edits may have changed meanwhile. The same world: the land stays
     // on screen and only what changed comes in (resync); restarting the land here left the player standing
     // in an empty sky for seconds after every drop. Another world: streamed from the start
@@ -139,7 +148,7 @@ export default class GameWorld {
       else this.chest = null
       this.inventory.changed()
     }
-    // attacks: a cart (or another thing of the room's) under the crosshair within reach. Build Ground has no
+    // attacks: a cart (or another thing of the room's) under the crosshair within reach. The islands have no
     // fights between players
     control.onAttack = (raycaster, maxDistance, crit, assist) => {
       // touch: a creature close to the crosshair counts as aimed at (aiming by dragging is hard)
@@ -156,10 +165,12 @@ export default class GameWorld {
       return true
     }
     // right-click on a mob: feed, tame, shear, sit
-    control.onUseMob = (raycaster, maxDistance) => {
-      const id = this.renderer.pick(raycaster, maxDistance, this.ownBoat())
+    control.onUseMob = (raycaster, maxDistance, boatDistance) => {
+      const own = this.ownBoat()
+      const id = this.renderer.pick(raycaster, maxDistance, own) ?? this.renderer.pick(raycaster, boatDistance, own)
       if (!id) return false
       const m = this.mobSnapshot(id)
+      if (m && m.type !== MobType.boat && this.renderer.pick(raycaster, maxDistance, own) !== id) return false
       return !!m && this.useMob(id, m.type, m.flags ?? 0, m.v ?? 0)
     }
     control.onShoot = (dx, dy, dz, power) => this.shoot(dx, dy, dz, power)
@@ -180,7 +191,12 @@ export default class GameWorld {
   onSpell?: (kind: string, x: number, y: number, z: number) => void
   /** content phase 11: the cart (horse, boat) the player rides (null: none); a cart's chest / funnel opened (its size) */
   riding: number | null = null
+  private ridingId = ''
   onCartOpen?: (size: number) => void
+  /** the boat the player rows, its push (as sent), and whether they called it with the button (they look over its bow) */
+  private rowing = new Rowing()
+  private rowPush: [number, number] = [0, 0]
+  private called = false
   /** the player got into a boat; an oar's stroke in the water at (x, y, z) */
   onBoard?: () => void
   onRow?: (x: number, y: number, z: number) => void
@@ -192,11 +208,18 @@ export default class GameWorld {
   private pushAt = 0
 
   /** on a cart or off it: off, the player stands up beside it */
-  private ride(mobId: number | null) {
+  private ride(mobId: number | null, at?: number[]) {
     const was = this.riding
     this.riding = mobId
+    this.ridingId = mobId === null ? '' : String(mobId)
     if (mobId !== null) {
-      if (this.mobSnapshot(String(mobId))?.type !== MobType.boat) return
+      if (!at || at.length !== 4) return
+      const [x, y, z, ry] = at
+      this.rowing.start(x, y, z, ry)
+      this.renderer.steer(this.ridingId, this.rowing)
+      this.control.riding = { x, y: y + BOAT_SEAT - 0.35, z, boat: true }
+      if (this.called) this.control.face(ry + Math.PI)
+      this.called = false
       if (this.control.flying) this.control.setFlying(false)
       // (the jump or sneak key still down from getting in must not get out again)
       this.control.keys.jump = this.control.keys.sneak = false
@@ -215,7 +238,23 @@ export default class GameWorld {
   private letGo() {
     this.riding = null
     this.control.riding = null
+    this.renderer.steer('', null)
     this.ridePush(null)
+  }
+
+  /** in a boat (the Boat button then says: out of it) */
+  get boating() {
+    return this.riding !== null && !!this.control.riding?.boat
+  }
+  /** the Boat button: into a boat close by, else the player's own comes and they are in it; in one: out of it */
+  callBoat() {
+    if (this.boating) {
+      this.control.onDismount?.()
+      return
+    }
+    if (!this.online) return
+    this.called = true
+    this.network.sendBoat()
   }
 
   /** out of the boat at (x, y, z) onto the nearest dry spot within reach; false: water all round */
@@ -229,7 +268,7 @@ export default class GameWorld {
     for (let cx = Math.floor(x) - 2; cx <= Math.floor(x) + 2; cx++)
       for (let cz = Math.floor(z) - 2; cz <= Math.floor(z) + 2; cz++) {
         const d = (cx + 0.5 - x) ** 2 + (cz + 0.5 - z) ** 2
-        if (d >= best || !this.mayEdit(cx, cz)) continue
+        if (d >= best) continue
         for (let cy = fy + 2; cy >= fy; cy--)
           if (SOLID[get(cx, cy - 1, cz)] && !SOLID[get(cx, cy, cz)] && !LIQUID[get(cx, cy, cz)] && !SOLID[get(cx, cy + 1, cz)]) {
             best = d
@@ -246,7 +285,7 @@ export default class GameWorld {
 
   /** the boat the player sits in: looked past, so blocks can be built and dug over its side */
   private ownBoat() {
-    return this.riding !== null && this.control.riding?.boat ? String(this.riding) : undefined
+    return this.riding !== null && this.control.riding?.boat ? this.ridingId : undefined
   }
 
   /** the push on what one rides (sent when it changes by a tenth, at most every PUSH_GAP_MS; letting go at once) */
@@ -313,26 +352,48 @@ export default class GameWorld {
     return this.online ? skyTimeOf(this.network.skyClock, this.network.worldTime) : this.local ? LOCAL_SKY_TIME : 0
   }
 
-  // ------------------------------------------------------------ Build Ground
+  // ------------------------------------------------------------ the pixel islands
 
   /**
-   * The local lobby: as the game starts, the Build Ground lobby is made on this device and walked in while
-   * a room is joined (the user, 2026-12-16; ui/index.ts openLocalLobby). Nothing is built, broken or used
-   * then (the room has the say): the room's lobby takes its place, the land staying (voxel goRemote).
+   * No room yet: the islands, bare, made on this device while one is joined (ui/index.ts openLocalIsles).
+   * Nothing is built, broken or used then (the room has the say); the room's builds come in on them, the
+   * land staying (voxel goRemote).
    */
   local = false
 
-  /** a Build Ground world (sim/ground.ts): the lobby, the gate and the one ground the whole room builds on */
-  get ground() {
-    return (this.online || this.local) && isGroundGen(this.terrain.genVersion)
+  /** the pixel islands (sim/plots.ts): six players' islands in the sea, the event island between them */
+  get isles() {
+    return (this.online || this.local) && this.terrain.islands
   }
-  /** may the player build, break or use things at column (x, z)? In Build Ground only on the ground (anyone's), once in the room */
+  /** the player's own island: 0..5, ANY_PLOT (single player: all of them), NO_PLOT (none yet) */
+  plot = NO_PLOT
+  /** may the player build, break or use things at column (x, z)? Only on their own island, once in the room (the server checks) */
   mayEdit(x: number, z: number) {
-    return !this.ground || (this.online && inGround(x, z))
+    return !this.isles || (this.online && mayBuild(this.plot, x, z))
+  }
+  /** is (x, y, z) in an island's shore? Nobody breaks it, its own player neither: it holds the sea back (sim/plots.ts) */
+  onShore(x: number, y: number, z: number) {
+    return this.isles && isShore(x, y, z)
+  }
+  /** whose island column (x, z) is on: a player's name, 'event', '' (the sea, a dock, a free island) */
+  ownerAt(x: number, z: number) {
+    if (inEvent(x, z)) return 'event'
+    const slot = plotAt(x, z)
+    return slot < 0 ? '' : this.nameOfPlot(slot)
+  }
+  /** the name of the player whose island `slot` is ('' : nobody's now) */
+  nameOfPlot(slot: number) {
+    // (single player: all of them)
+    if (this.network.solo) return 'My Island'
+    let name = ''
+    ;(this.network.room?.state?.players as { forEach?(cb: (p: { plot?: number; displayName?: string; username?: string }) => void): void } | undefined)?.forEach?.(p => {
+      if (p.plot === slot) name = (p.displayName || p.username || 'Player').trim()
+    })
+    return name
   }
 
   /**
-   * The world's game mode (Build Ground rooms: creative): nothing is used up or wears, broken blocks drop
+   * The world's game mode (the islands' rooms: creative): nothing is used up or wears, broken blocks drop
    * nothing, no damage or hunger. Off again when a world stops.
    */
   setCreative(on: boolean) {
@@ -364,6 +425,7 @@ export default class GameWorld {
   stop() {
     if (this.creative) this.setCreative(false)
     this.signs.clear()
+    this.plot = NO_PLOT
     this.chest = null
     this.renderer.clear()
     this.seq = 0
@@ -673,26 +735,41 @@ export default class GameWorld {
 
   // ------------------------------------------------------------ frame
 
+  /** the player's boat: a step of its own each frame (rowing.ts), and they go with it */
+  private row(delta: number) {
+    const r = this.rowing
+    const seat = this.control.riding!
+    const rowed = !Number.isNaN(this.pushX)
+    this.rowPush[0] = this.pushX / 10
+    this.rowPush[1] = this.pushZ / 10
+    const snap = this.network.room?.state?.mobs?.get(this.ridingId) as { x: number; z: number } | undefined
+    r.step(this.terrain.world, rowed ? this.rowPush : null, delta, snap ?? null)
+    seat.x = r.x
+    seat.y = r.y + BOAT_SEAT - 0.35
+    seat.z = r.z
+    this.control.followRide()
+    // the oars dip in turn, left and right
+    if (rowed && Math.hypot(r.vx, r.vz) > 1 && (this.rowT -= delta) <= 0) {
+      this.rowT = 0.42
+      this.rowSide = -this.rowSide
+      this.onRow?.(r.x + Math.cos(r.ry) * this.rowSide * 1.5, r.y + 0.3, r.z - Math.sin(r.ry) * this.rowSide * 1.5)
+    }
+  }
+
   update(delta: number) {
     const cam = this.camera.position
     this.signs.update(delta, cam.x, cam.y, cam.z)
+    if (this.boating) this.row(delta)
     // riding: the body follows the cart as drawn (smoothed)
-    if (this.riding !== null) {
-      const s = this.renderer.smoothed.get(String(this.riding))
+    else if (this.riding !== null) {
+      const s = this.renderer.smoothed.get(this.ridingId)
       if (s) {
         // one seat object, moved each frame (not a new one per frame); a horse's saddle sits higher than a cart's seat
         // (0.35: what the control lifts a rider standing in a cart); a boat's rider sits
         const seat = (this.control.riding ??= { x: 0, y: 0, z: 0, boat: false })
-        seat.boat = s.type === MobType.boat
         seat.x = s.x
-        seat.y = s.y + (seat.boat ? BOAT_SEAT - 0.35 : s.type === MobType.horse ? 0.62 : 0)
+        seat.y = s.y + (s.type === MobType.horse ? 0.62 : 0)
         seat.z = s.z
-        // the oars dip in turn, left and right
-        if (seat.boat && s.speed > 1 && (this.rowT -= delta) <= 0) {
-          this.rowT = 0.42
-          this.rowSide = -this.rowSide
-          this.onRow?.(s.x + Math.cos(s.ry) * this.rowSide * 1.5, s.y + 0.3, s.z - Math.sin(s.ry) * this.rowSide * 1.5)
-        }
       }
     }
     const room = this.network.room

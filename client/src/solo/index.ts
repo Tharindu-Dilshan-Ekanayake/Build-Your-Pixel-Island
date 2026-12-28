@@ -1,5 +1,5 @@
 /**
- * Single player's maps on this device (loaded with the maps page: ui/title/maps.ts): the list, a new one,
+ * Single player's maps on this device (loaded when one is opened: ui/index.ts playSolo): the list, a new one,
  * and the one being played, saved by itself (solo/worker.ts says when) under its name with a small picture.
  * Kept in the browser's own storage (saves/index.ts), so it all works with no internet.
  */

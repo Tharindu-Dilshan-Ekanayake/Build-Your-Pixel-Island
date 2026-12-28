@@ -38,7 +38,7 @@ export const installRoomReporter = () => {
           maxClients: r.maxClients,
           locked: !!r.locked,
           private: false,
-          // a Build Ground room never starts a round: it is always open to come in
+          // a room never starts a round: it is always open to come in
           started: false,
           metadata
         })

@@ -134,6 +134,9 @@ type Smoothed = {
   phase: number
   speed: number
   vy: number
+  /** how far from its track it is drawn: the player's own boat (steer), and a moment after they are out of it */
+  offX: number
+  offZ: number
   /** seconds to its next sound / hearts; was it hurt / fusing last frame */
   soundT: number
   heartT: number
@@ -336,6 +339,13 @@ export default class MobRenderer {
   onSound: ((type: number, kind: MobSound, x: number, y: number, z: number) => void) | null = null
   private dt = 0
   smoothed = new Map<string, Smoothed>()
+  /** the boat the player rows (its id): drawn where they have it (world/rowing.ts), not where its snapshots say */
+  private steerId = ''
+  private steerAt: Pose | null = null
+  steer(id: string, at: Pose | null) {
+    this.steerId = id
+    this.steerAt = at
+  }
   /** dropped items by id */
   private itemTracks = new Map<string, ItemTrack>()
   /** the last pickups (ring): the item and when (ms) */
@@ -556,7 +566,7 @@ export default class MobRenderer {
     let s = this.smoothed.get(id)
     if (!s) {
       s = {
-        track: new Track(this.now, m.x, m.y, m.z, m.ry), x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0,
+        track: new Track(this.now, m.x, m.y, m.z, m.ry), x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0, offX: 0, offZ: 0,
         soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0, head: 0,
         lit: 1, litTo: 1, litT: 0
       }
@@ -570,9 +580,22 @@ export default class MobRenderer {
     // the simulation moves mobs 10 times a second: drawn evenly between its steps, not chasing the newest
     if (s.track.changed(m.x, m.y, m.z, m.ry)) s.track.push(this.now, m.x, m.y, m.z, m.ry)
     s.track.sample(this.now, drawn)
-    s.x = drawn.x
+    const steered = this.steerAt !== null && id === this.steerId
+    if (steered) {
+      const at = this.steerAt!
+      s.offX = at.x - drawn.x
+      s.offZ = at.z - drawn.z
+      drawn.y = at.y
+      s.ry = drawn.ry = at.ry
+    } else if (s.offX !== 0 || s.offZ !== 0) {
+      // left: it slides to where the others see it
+      const keep = Math.max(0, 1 - this.dt * 5)
+      s.offX = Math.abs(s.offX) < 0.01 ? 0 : s.offX * keep
+      s.offZ = Math.abs(s.offZ) < 0.01 ? 0 : s.offZ * keep
+    }
+    s.x = drawn.x + s.offX
     s.y = drawn.y
-    s.z = drawn.z
+    s.z = drawn.z + s.offZ
     // the simulation turns a mob at once (a new heading, a target): it swings round over a few frames
     let turn = drawn.ry - s.ry
     turn = Math.atan2(Math.sin(turn), Math.cos(turn))
@@ -608,7 +631,7 @@ export default class MobRenderer {
     const walk = this.walks[mk].array as Float32Array
     walk[i * 4] = s.phase
     // (an empty boat's oars rest)
-    walk[i * 4 + 1] = flags & FLAG_SITTING || (isBoat && !m.rider) ? 0 : Math.min(1, s.speed / 2.5)
+    walk[i * 4 + 1] = flags & FLAG_SITTING || (isBoat && !m.rider && !steered) ? 0 : Math.min(1, s.speed / 2.5)
     // a grazing sheep, cow, pig, deer or horse (or a wolf at its meat) bows its head (eased down and up) and chews (a little nod while it is down);
     // a chicken pecks instead: quick dips to the grass and half way back up, each bird to its own beat
     const grazing = (type === 5 || type === 3 || type === 4 || type === 6 || type === 7 || type === 8 || type === 33 || type === 34) && variant & VARIANT_GRAZE ? 1 : 0

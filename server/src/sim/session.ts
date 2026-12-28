@@ -95,7 +95,7 @@ import { isRail, shapeRail } from './rails.ts'
 import { findRecipe } from './crafting.ts'
 import { EYE_HEIGHT } from './constants.ts'
 import { BIOME, biomeAt, findSpawn, findWorldSpawn, isMadeWorld, structureLootAt, villageAt } from './worldgen.ts'
-import { inGround } from './ground.ts'
+import { NO_PLOT, SEA_Y, boatBerth, boatCall, isSea, isShore, mayBuild, plotAt } from './plots.ts'
 import { VILLAGE_RADIUS } from './villages.ts'
 import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
 import { LEVEL_XP } from './content/data/townsfolk.ts'
@@ -144,6 +144,8 @@ export type SessionWorld = SimWorld & {
   setBlock(x: number, y: number, z: number, id: number): void
   /** the edit at a position (crops and farmland are always edits): no chunk generation needed */
   editAt(x: number, y: number, z: number): number | undefined
+  /** forget the edits of a chunk that `which` picks (the pixel islands' shores: mendShores) */
+  dropEdits?(cx: number, cz: number, which: (x: number, y: number, z: number) => boolean): void
   /** is the chunk with this block loaded? (moisture checks only look at loaded ground) */
   isLoaded(x: number, z: number): boolean
 }
@@ -221,7 +223,7 @@ export type SessionEvents = {
   /** Star Fall: a star falls to (x, y, z) tonight ('fall'), or a player (playerId) reached it first ('claim') */
   onStar?(kind: 'fall' | 'claim', x: number, y: number, z: number, playerId: string | null): void
   /** content phase 11: a player got onto a cart (mobId) or off it (null) */
-  onRide?(playerId: string, mobId: number | null): void
+  onRide?(playerId: string, mobId: number | null, mob?: Mob): void
   /** a player opened a cart's chest / funnel (key: its container) */
   onOpenCart?(playerId: string, key: string, size: number): void
   /** a hag's potion flies */
@@ -277,7 +279,8 @@ export class GameSession {
       onHurt: (p, a, x, z, kind, mobId) => {
         if (!this.sim.isSafe(p)) this.defend(p, a, x, z, kind, mobId)
       },
-      onExplosion: (x, y, z, blocks) => {
+      onExplosion: (x, y, z, all) => {
+        const blocks = this.isles ? all.filter(b => !this.fixed(b.x, b.y, b.z)) : all
         for (const b of blocks) {
           if (isContainer(b.type)) this.lootFill(b.x, b.y, b.z)
           this.setBlock(b.x, b.y, b.z, B.air, true)
@@ -318,7 +321,7 @@ export class GameSession {
         }
       },
       onSpell: (kind, x, y, z) => events.onSpell?.(kind, x, y, z),
-      onRide: (pid, mobId) => events.onRide?.(pid, mobId),
+      onRide: (pid, mobId, mob) => events.onRide?.(pid, mobId, mob),
       onFull: (x, z) => this.isleFull(x, z),
       onGraze: (x, y, z, to) => this.setBlock(x, y, z, to),
       // the Wyrm fell: the exit gate and its egg rise in the middle of the main island; a great deal of experience
@@ -403,12 +406,12 @@ export class GameSession {
     const monsters = knobNumber(this.knobs, 'monsterSpawns')
     const hostile = Math.round(c.maxHostile * monsters)
     const passive = Math.round(c.maxPassive * knobNumber(this.knobs, 'animalSpawns'))
-    // Build Ground: no creatures at all (they would wander about the builds and the lobby)
-    this.sim.options.maxHostile = this.ground ? 0 : hostile
-    this.sim.options.maxPassive = this.ground ? 0 : passive
+    // the pixel islands: no creatures at all (they would wander about the builds)
+    this.sim.options.maxHostile = this.isles ? 0 : hostile
+    this.sim.options.maxPassive = this.isles ? 0 : passive
     // the world's monsters together grow with each player's share, but never past the per-model instance
     // budget with the animals (64: balance.ts checks the defaults the same way)
-    this.sim.options.hostilePerWorld = this.ground ? 0 : Math.max(hostile, Math.min(Math.round(c.hostilePerWorld * monsters), 64 - passive))
+    this.sim.options.hostilePerWorld = this.isles ? 0 : Math.max(hostile, Math.min(Math.round(c.hostilePerWorld * monsters), 64 - passive))
   }
   /**
    * may this player be hurt by another player (or their pet) now? Never in a Peaceful world, nor in
@@ -437,12 +440,13 @@ export class GameSession {
   /** One Block mode (a GEN_VOID world): the islands (null in other worlds; ensureIsland / loadOneBlock make it) */
   oneBlock: OneBlock | null = null
   /**
-   * Build Ground (a GEN_GROUND world, ground.ts): set before anything else (false in other worlds). Anyone
-   * builds, breaks and uses anything on the ground, and nothing in the world changes off it: water,
-   * pistons, explosions and fire stop at its edge, so the lobby, the gate and the land round stay as they
-   * are. No creatures come (none are spawned) and nobody can hurt anybody (the room makes the world Peaceful).
+   * The pixel islands (a GEN_ISLES world, plots.ts): set before anything else (false in other worlds). A
+   * player builds, breaks and uses things on their own island only (SimPlayer.plot), and nothing changes
+   * off the islands' own ground: water, pistons, explosions and fire stop at its edge, so the docks, the
+   * event island and the sea stay as they are. No creatures come (none are spawned) and nobody can hurt
+   * anybody (the room makes the world Peaceful).
    */
-  ground = false
+  isles = false
   /** island blocks taken some other way than a break (blown up, pushed, washed away): owner -> world time it comes back */
   private isleRegen = new Map<string, number>()
   /** a new phase's monsters still to come, one by one (world time each comes) */
@@ -511,8 +515,9 @@ export class GameSession {
   }
 
   private setBlock(x: number, y: number, z: number, id: number, silent = false) {
-    // Build Ground: nothing changes off the ground (flowing water, pistons, blasts stop at its edge)
-    if (this.ground && !inGround(x, z)) return
+    // the pixel islands: nothing changes off a player's own ground (flowing water, pistons, blasts stop at its
+    // edge), nor the shore round it
+    if (this.fixed(x, y, z)) return
     const old = this.world.getBlock(x, y, z)
     this.world.setBlock(x, y, z, id)
     // content phase 12: star beacons and tide hearts are watched
@@ -656,6 +661,35 @@ export class GameSession {
   loadCrops(chunkEdits: Map<number, Map<number, number>>) {
     this.crops.clear()
     this.drying.clear()
+    this.wakeEdits(chunkEdits)
+  }
+
+  /**
+   * The pixel islands: forget everything about one island that is not in its blocks (its player left, or
+   * another moves in): what grows, dries and brews there, its chests, furnaces, signs, circuits, boats and
+   * carts, and things lying about. `on` says whether a column is on it (its whole cell).
+   */
+  forgetPlot(on: (x: number, z: number) => boolean) {
+    const at = (key: string) => {
+      const [x, , z] = parseEditKey(key)
+      return on(x, z)
+    }
+    for (const set of [this.crops, this.thirsty, this.brewing, this.beacons, this.tideHearts]) for (const k of set) if (at(k)) set.delete(k)
+    for (const map of [this.decay, this.drying, this.greening]) for (const k of map.keys()) if (at(k)) map.delete(k)
+    for (const m of [...this.sim.mobs.values()])
+      if (on(Math.floor(m.x), Math.floor(m.z))) {
+        if (m.cart?.key) this.chests.drop(m.cart.key)
+        this.sim.mobs.delete(m.id)
+      }
+    for (const i of [...this.sim.items.values()]) if (on(Math.floor(i.x), Math.floor(i.z))) this.sim.items.delete(i.id)
+    for (const k of [...this.chests.chests.keys()]) if (k[0] !== 'c' && at(k)) this.chests.drop(k)
+    for (const k of [...this.furnaces.furnaces.keys()]) if (at(k)) this.furnaces.remove(k)
+    for (const k of [...this.signs.signs.keys()]) if (at(k)) this.signs.remove(k)
+    this.circuits.forget(on)
+  }
+
+  /** what the blocks of chunks just loaded need watching (one pixel island's, or the whole world's by loadCrops) */
+  wakeEdits(chunkEdits: Iterable<[number, Map<number, number>]>) {
     const parts: [number, number, number, number][] = []
     for (const [key, list] of chunkEdits) {
       const [cx, cz] = chunkOf(key)
@@ -933,12 +967,38 @@ export class GameSession {
     const dx = p.x - (x + 0.5)
     const dy = p.y - (y + 0.5)
     const dz = p.z - (z + 0.5)
-    return !p.dead && dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH && this.isleLets(p, x, z) && this.groundLets(x, z)
+    return !p.dead && dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH && this.isleLets(p, x, z) && this.plotLets(p, x, z) && !this.fixed(x, y, z)
   }
 
-  /** Build Ground: everyone builds, breaks, opens and uses things on the ground, nobody anywhere else */
-  groundLets(x: number, z: number) {
-    return !this.ground || inGround(x, z)
+  /** the pixel islands: a cell nothing ever changes: off the players' islands, and the shores that hold the sea back */
+  private fixed(x: number, y: number, z: number) {
+    return this.isles && (plotAt(x, z) < 0 || isShore(x, y, z))
+  }
+  /**
+   * The pixel islands: a shore dug through before it was fixed (an island saved then) is whole again, and the
+   * sea that ran in dries up. Chunks as [cx, cz]; before their edits are looked through (wakeEdits).
+   */
+  mendShores(chunks: Iterable<[number, number]>) {
+    const mended: [number, number, number][] = []
+    for (const [cx, cz] of chunks)
+      this.world.dropEdits?.(cx, cz, (x, y, z) => {
+        if (!isShore(x, y, z)) return false
+        mended.push([x, y, z])
+        return true
+      })
+    for (const [x, y, z] of mended) this.water.changed(x, y, z, B.water, B.sand)
+  }
+
+  /** the pixel islands: a player builds, breaks, opens and uses things on their own island, and nowhere else */
+  plotLets(p: SimPlayer, x: number, z: number) {
+    return !this.isles || mayBuild(p.plot ?? NO_PLOT, x, z)
+  }
+  /** the same for a thing that moves (a boat, a cart): on another player's island it is theirs; at sea and on the event island anyone's */
+  private thingLets(p: SimPlayer, m: { x: number; z: number }) {
+    if (!this.isles) return true
+    const x = Math.floor(m.x)
+    const z = Math.floor(m.z)
+    return plotAt(x, z) < 0 || this.plotLets(p, x, z)
   }
 
   /**
@@ -1000,7 +1060,7 @@ export class GameSession {
     // a cart's chest or funnel: the cart within reach
     if (key[0] === 'c') {
       const cart = this.cartByKey(key)
-      if (!cart || (cart.x - p.x) ** 2 + (cart.y - p.y) ** 2 + (cart.z - p.z) ** 2 > 7 * 7) return null
+      if (!cart || (cart.x - p.x) ** 2 + (cart.y - p.y) ** 2 + (cart.z - p.z) ** 2 > 7 * 7 || !this.thingLets(p, cart)) return null
       return this.viewChest(key)
     }
     const [x, y, z] = parseEditKey(key)
@@ -1067,7 +1127,7 @@ export class GameSession {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || !this.inReach(p, x, y, z)) return null
     const gate = this.world.getBlock(x, y, z)
     if (gate !== B.ember_gate && gate !== B.drift_gate && gate !== B.sky_gate) return null
-    // One Block: the realms are as empty as the rest of the void, the gates stay quiet (Build Ground: no realms either)
+    // One Block: the realms are as empty as the rest of the void, the gates stay quiet (nor from the pixel islands)
     if (isMadeWorld(gen)) return null
     const get = (bx: number, by: number, bz: number) => (this.world.probe ? this.world.probe(bx, by, bz) : this.world.getBlock(bx, by, bz))
     let dest: { x: number; y: number; z: number } | null
@@ -1328,8 +1388,8 @@ export class GameSession {
   trample(p: SimPlayer, x: number, y: number, z: number) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || p.dead) return false
     if (Math.abs(p.x - (x + 0.5)) > 1 || Math.abs(p.z - (z + 0.5)) > 1 || Math.abs(p.y - (y + 1)) > 1.5) return false
-    // Build Ground: the land off the ground stays as it is
-    if (!this.groundLets(x, z)) return false
+    // the pixel islands: a visitor's jumps spoil no farm
+    if (!this.plotLets(p, x, z)) return false
     if (!isFarmland(this.world.getBlock(x, y, z))) return false
     this.setBlock(x, y, z, B.dirt)
     this.popUnsupported(x, y + 1, z)
@@ -1987,17 +2047,17 @@ export class GameSession {
       bigPaintingParts(id, x, y, z, bigParts)
       for (let k = 0; k < bigParts.length; k += 4) {
         const [px, py, pz, pid] = [bigParts[k], bigParts[k + 1], bigParts[k + 2], bigParts[k + 3]]
-        if (py >= HEIGHT || !REPLACEABLE[this.world.getBlock(px, py, pz)] || !canStand(pid, px, py, pz, (bx, by, bz) => this.world.getBlock(bx, by, bz))) return false
+        if (py >= HEIGHT || !REPLACEABLE[this.world.getBlock(px, py, pz)] || !canStand(pid, px, py, pz, (bx, by, bz) => this.world.getBlock(bx, by, bz)) || !this.plotLets(p, px, pz)) return false
       }
     }
-    // a model (a car) goes down from its part 0: every other part's cell free (and on the Build Ground)
+    // a model (a car) goes down from its part 0: every other part's cell free (and on the player's own island)
     if (MODEL_PART[id] >= 0) {
       if (MODEL_PART[id] !== 0) return false
       bigParts = []
       modelParts(id, x, y, z, bigParts)
       for (let k = 0; k < bigParts.length; k += 4) {
         const [px, py, pz] = [bigParts[k], bigParts[k + 1], bigParts[k + 2]]
-        if (py < 0 || py >= HEIGHT || !REPLACEABLE[this.world.getBlock(px, py, pz)] || !this.groundLets(px, pz)) return false
+        if (py < 0 || py >= HEIGHT || !REPLACEABLE[this.world.getBlock(px, py, pz)] || !this.plotLets(p, px, pz)) return false
       }
     }
     // a bed needs its head cell free too, and ground under both halves
@@ -2005,7 +2065,7 @@ export class GameSession {
     if (isBed(id)) {
       if (isBedHead(id)) return false
       head = bedPartner(id, x, z)
-      if (!REPLACEABLE[this.world.getBlock(head[0], y, head[1])]) return false
+      if (!REPLACEABLE[this.world.getBlock(head[0], y, head[1])] || !this.plotLets(p, head[0], head[1])) return false
       if (!SOLID[this.world.getBlock(x, y - 1, z)] || !SOLID[this.world.getBlock(head[0], y - 1, head[1])]) return false
     }
     if (!consumeForPlace(inv, id)) return false
@@ -2079,6 +2139,7 @@ export class GameSession {
     this.guards.delete(playerId)
     this.lastSwing.delete(playerId)
     this.lastShot.delete(playerId)
+    this.dropBoat(playerId)
   }
 
   /**
@@ -2097,6 +2158,10 @@ export class GameSession {
     const target = this.sim.mobs.get(mobId)
     // One Block: an island's own animals are not a visitor's to hurt
     if (target && (target.keep || target.owner) && !this.isleLets(p, Math.floor(target.x), Math.floor(target.z))) return false
+    // the pixel islands: nor a boat or a cart on someone's island
+    if (target && !this.thingLets(p, target)) return false
+    // nor a boat someone else sits in
+    if (this.isles && target?.type === MobType.boat && target.cart?.rider && target.cart.rider !== p.id) return false
     const def = target ? MOB_DEFS[target.type] : undefined
     const bonus = meleeBonus(held, !!def?.undead, def?.ai === 'spider' || def?.ai === 'gloop')
     const damage = Math.max(0, weaponDamage(id) + bonus + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)
@@ -2265,6 +2330,7 @@ export class GameSession {
     // a trader trades with anyone)
     const target = this.sim.mobs.get(mobId)
     if (target && (target.keep || target.owner) && !target.town && !this.isleLets(p, Math.floor(target.x), Math.floor(target.z))) return false
+    if (target && !this.thingLets(p, target)) return false
     const r = this.sim.interact({ ...p, held: inv.held?.id }, mobId, inv.held?.id)
     if (r === 'take') inv.use(1)
     else if (r === 'wear') inv.damageHeld(1)
@@ -2534,8 +2600,11 @@ export class GameSession {
    * The text says why not, where the player could not know.
    */
   placeCart(p: SimPlayer, x: number, y: number, z: number, inv: Inventory): boolean | string {
-    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || p.dead || !this.inReach(p, x, y, z)) return false
-    if (inv.held?.id === 'boat') return this.placeBoat(p, x, y, z, inv)
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || p.dead) return false
+    // (a boat goes on the open sea too: from anyone's dock, so visits need no swimming)
+    const boat = inv.held?.id === 'boat'
+    if (!this.inReach(p, x, y, z) && !(boat && this.seaBoat(p, x, y, z))) return false
+    if (boat) return this.placeBoat(p, x, y, z, inv)
     const type = { minecart: MobType.cart, chest_minecart: MobType.chest_cart, funnel_minecart: MobType.funnel_cart }[inv.held?.id ?? '']
     if (type === undefined || !isRail(this.world.getBlock(x, y, z))) return false
     if (this.sim.cartAt(x, y, z)) return false
@@ -2546,6 +2615,11 @@ export class GameSession {
     m.ry = Math.atan2(x + 0.5 - p.x, z + 0.5 - p.z)
     inv.use(1)
     return true
+  }
+
+  /** the pixel islands: may a boat go down at (x, y, z), off every player's own ground, this near the player? */
+  private seaBoat(p: SimPlayer, x: number, y: number, z: number) {
+    return this.isles && plotAt(x, z) < 0 && (p.x - x - 0.5) ** 2 + (p.y - y - 0.5) ** 2 + (p.z - z - 0.5) ** 2 <= MAX_REACH * MAX_REACH
   }
 
   /** a boat into cell (x, y, z), its bow away from the player */
@@ -2560,6 +2634,82 @@ export class GameSession {
     m.ry = Math.atan2(spot.x - p.x, spot.z - p.z)
     inv.use(1)
     return true
+  }
+
+  // ---- the pixel islands: a boat of each player's own (the user, 2026-12-28: "one must be able to ride a boat").
+  // One a player, never saved: it waits by their dock from when they come in, comes to them when they call it
+  // (the Boat button) and goes when they leave.
+
+  /** a free cell of the sea for a boat at (x, z) or near it, off other boats (`mine`: the one to be put there) */
+  private seaSpot(x: number, z: number, mine: Mob | null) {
+    const fx = Math.floor(x)
+    const fz = Math.floor(z)
+    for (let r = 0; r <= 7; r++)
+      for (let dx = -r; dx <= r; dx++)
+        for (let dz = -r; dz <= r; dz += Math.abs(dx) === r ? 1 : Math.max(1, 2 * r)) {
+          if (plotAt(fx + dx, fz + dz) >= 0) continue
+          const spot = isSea(fx + dx, fz + dz) ? boatSpot(this.world, fx + dx, SEA_Y, fz + dz) : null
+          if (spot && !this.sim.boatNear(spot.x, spot.y, spot.z, 2.2, mine)) return spot
+        }
+    return null
+  }
+  /** a player's own boat: put (or brought) to `at`, its bow that way; null: no room there */
+  private ownBoat(id: string, at: { x: number; z: number; ry: number }) {
+    let mine: Mob | null = null
+    let boats = 0
+    for (const m of this.sim.mobs.values()) {
+      if (m.type !== MobType.boat) continue
+      boats++
+      if (m.cart?.own !== id) continue
+      // someone else is out in it: theirs until they get out
+      if (m.cart.rider) m.cart.own = ''
+      else mine = m
+    }
+    const spot = this.seaSpot(at.x, at.z, mine)
+    // (the limit is what the browser draws at once)
+    if (!spot || (!mine && boats >= BALANCE.boats.limit)) return null
+    const m = mine ?? this.sim.spawnMob(MobType.boat, spot.x, spot.y, spot.z)
+    m.x = spot.x
+    m.y = spot.y
+    m.z = spot.z
+    m.ry = at.ry
+    m.keep = false
+    m.cart!.vx = m.cart!.vy = m.cart!.vz = 0
+    m.cart!.own = id
+    return m
+  }
+  /** a player came in: their boat by their dock */
+  berthBoat(id: string, slot: number) {
+    if (this.isles && slot >= 0) this.ownBoat(id, boatBerth(slot))
+  }
+  /**
+   * A player left: their boat goes (with someone else in it: once they get out). At once, not at its next
+   * step: with nobody near it has none, and whoever comes onto that island next (they again, the page
+   * loaded anew) would find it in the way, their own put beside it, out of reach from the dock.
+   */
+  private dropBoat(id: string) {
+    for (const m of this.sim.mobs.values()) {
+      if (m.cart?.own !== id) continue
+      if (m.cart.rider && m.cart.rider !== id) m.cart.own = ''
+      else this.sim.mobs.delete(m.id)
+    }
+  }
+  /** the Boat button: into a free boat close by, else their own comes and they are in it (null: no room, or in one) */
+  callBoat(p: SimPlayer): Mob | null {
+    if (!this.isles || p.dead || this.sim.ridden(p.id)) return null
+    let near: Mob | null = null
+    let best = 7 * 7
+    for (const m of this.sim.mobs.values()) {
+      if (m.type !== MobType.boat || m.cart!.rider || !this.thingLets(p, m)) continue
+      const d = (m.x - p.x) ** 2 + (m.z - p.z) ** 2 + (m.y - p.y) ** 2
+      if (d < best) {
+        best = d
+        near = m
+      }
+    }
+    const boat = near ?? this.ownBoat(p.id, boatCall(p.x, p.z, p.plot ?? NO_PLOT))
+    if (boat) this.sim.board(p.id, boat)
+    return boat
   }
 
   /** funnel carts take in items lying near them and from a container just above (every 0.4 s) */
@@ -2626,6 +2776,7 @@ export class GameSession {
       return false
     }
     return {
+      fixed: (x: number, y: number, z: number) => this.fixed(x, y, z),
       getBlock: get,
       setBlock: (x: number, y: number, z: number, id: number) => this.setBlock(x, y, z, id),
       machineSlots: (x: number, y: number, z: number) => {

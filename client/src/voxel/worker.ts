@@ -13,9 +13,9 @@
 import { generateChunk } from '../../../server/src/sim/worldgen.ts'
 import { CHUNK_VOLUME, chunkKey, blockIndex } from '../../../server/src/sim/voxel.ts'
 import { CHUNK } from '../../../server/src/sim/constants.ts'
-import { isGroundGen } from '../../../server/src/sim/gens.ts'
-import { GROUND_LOOK_SEED, chunkInLayout } from '../../../server/src/sim/ground.ts'
-import { meshChunk, setCutoutTiles, setHideGrass, shapeOf } from './mesher'
+import { isIslesGen } from '../../../server/src/sim/gens.ts'
+import { ISLES_LOOK_SEED, chunkInLayout, chunkIsSea, fillSea } from '../../../server/src/sim/plots.ts'
+import { meshChunk, setCutoutTiles, setHideGrass, setSeaApart, shapeOf } from './mesher'
 import { atlasPixels, cutoutOf, paintAllSteps } from './atlasPaint'
 import { sectionVisibility } from './sections'
 import { RegionBuilder, regionKeyOf } from './regions'
@@ -27,15 +27,17 @@ type Msg =
   | { type: 'flowers'; on: boolean }
   | { type: 'lod'; chunks: number }
   | { type: 'centre'; cx: number; cz: number }
-  | { type: 'want'; chunks: { cx: number; cz: number; mesh: boolean; edits: [number, number][] }[] }
+  /** land made before the player jumps there (VoxelTerrain.prepare): as near as the land round them; off: no more */
+  | { type: 'ahead'; on: boolean; cx: number; cz: number }
+  | { type: 'want'; chunks: { cx: number; cz: number; mesh: boolean; edits: Uint32Array | null }[] }
   | { type: 'drop'; keys: number[] }
   | { type: 'edit'; x: number; y: number; z: number; id: number; urgent?: boolean }
   /** the world-entering screen is up / gone: regions go out as soon as they change (no REGION_GAP_MS) */
   | { type: 'loading'; on: boolean }
   /** a first launch: paint the atlas's block pictures (answered with their pixels) */
   | { type: 'atlas' }
-  /** a chunk made again with these edits (all of them): the room's builds over the lobby walked in before it was joined, or edits lost over a reconnect */
-  | { type: 'remake'; cx: number; cz: number; edits: [number, number][] }
+  /** a chunk made again with these edits (all of them): a room's builds on the bare islands made before it was joined, a player's island come or gone, or edits lost over a reconnect */
+  | { type: 'remake'; cx: number; cz: number; edits: Uint32Array }
   /** behind the world-entering screen, a room's builds on their way: chunks are made but not meshed until all are in (each meshed once, not again for every neighbour) */
   | { type: 'hold'; on: boolean }
   /** the world-entering screen's question: the chunks still to be made and meshed (answered between two slices of work, after the regions of all that is done) */
@@ -46,8 +48,15 @@ let seed = 0
 let gen = 0
 /** world generation options: its generation version (1: worlds made before content phase 7) */
 let genOptions = { version: 1 }
-/** Build Ground: only the layout's chunks exist (main thread: voxel/index.ts) */
+/**
+ * The pixel islands: only the islands' own chunks are made and meshed (main thread: voxel/index.ts). The open
+ * sea between and past them is one array for all, there only for what stands beside it; the sea itself is
+ * drawn by world/sea.ts.
+ */
 let layoutOnly = false
+let seaChunk: Uint16Array | null = null
+const isSeaChunk = (cx: number, cz: number) => layoutOnly && (chunkIsSea(cx, cz) || !chunkInLayout(cx, cz))
+const dataAt = (cx: number, cz: number) => data.get(chunkKey(cx, cz)) ?? (seaChunk && isSeaChunk(cx, cz) ? seaChunk : undefined)
 const data = new Map<number, Uint16Array>()
 const wanted = new Map<number, Want>()
 const meshed = new Set<number>()
@@ -60,7 +69,8 @@ const dirty = new Set<number>()
 const REMESH_GAP_MS = 150
 const lastMeshed = new Map<number, number>()
 let wakeTimer: ReturnType<typeof setTimeout> | 0 = 0
-const pendingEdits = new Map<number, [number, number][]>()
+/** (VoxelWorld.editsOf: index + id * CHUNK_VOLUME) */
+const pendingEdits = new Map<number, Uint32Array | number[]>()
 /** chunks to mesh again because a room's builds came in (remake): part of what is left */
 const remade = new Set<number>()
 let hold = false
@@ -73,6 +83,9 @@ const urgentChunks = new Set<number>()
 let urgentMeshed = false
 let centreX = 0
 let centreZ = 0
+let ahead = false
+let aheadX = 0
+let aheadZ = 0
 let scheduled = false
 /**
  * far meshes (LOD, mesher.ts) from this many chunks away (the quality preset). A chunk turns far at
@@ -119,12 +132,15 @@ self.onmessage = (e: MessageEvent<Msg>) => {
     if (m.grass !== undefined) setHideGrass(!m.grass)
     if (m.flowers !== undefined) flowersOn = m.flowers
     if (m.lod !== undefined) lod = m.lod
+    ahead = false
     farChunks.clear()
     flowerChunks.clear()
     seed = m.seed
     gen = m.gen
     genOptions = { version: m.version || 1 }
-    layoutOnly = isGroundGen(genOptions.version)
+    layoutOnly = isIslesGen(genOptions.version)
+    setSeaApart(layoutOnly)
+    if (layoutOnly && !seaChunk) fillSea((seaChunk = new Uint16Array(CHUNK_VOLUME)))
     data.clear()
     wanted.clear()
     meshed.clear()
@@ -138,12 +154,16 @@ self.onmessage = (e: MessageEvent<Msg>) => {
     centreX = m.cx
     centreZ = m.cz
     recheckFar()
+  } else if (m.type === 'ahead') {
+    ahead = m.on
+    aheadX = m.cx
+    aheadZ = m.cz
   } else if (m.type === 'want') {
     for (const c of m.chunks) {
       const key = chunkKey(c.cx, c.cz)
       const prev = wanted.get(key)
       wanted.set(key, { cx: c.cx, cz: c.cz, mesh: c.mesh })
-      if (!prev && c.edits.length) pendingEdits.set(key, c.edits)
+      if (!prev && c.edits?.length) pendingEdits.set(key, c.edits)
       if (!c.mesh) {
         meshed.delete(key)
         remade.delete(key)
@@ -227,9 +247,9 @@ const applyEdit = (x: number, y: number, z: number, id: number, urgent: boolean)
   const d = data.get(key)
   if (d) d[i] = id
   else if (wanted.has(key)) {
-    const list = pendingEdits.get(key) ?? []
-    list.push([i, id])
-    pendingEdits.set(key, list)
+    let list = pendingEdits.get(key)
+    if (!Array.isArray(list)) pendingEdits.set(key, (list = Array.from(list ?? [])))
+    list.push(i + id * CHUNK_VOLUME)
   }
   // remesh every meshed chunk whose light / face region contains the edit
   const xs = [0, lx < APRON ? -1 : 1]
@@ -249,12 +269,15 @@ const schedule = () => {
   setTimeout(work, 0)
 }
 
-const dist = (w: Want) => (w.cx - centreX) ** 2 + (w.cz - centreZ) ** 2
+const dist = (w: Want) => {
+  const d = (w.cx - centreX) ** 2 + (w.cz - centreZ) ** 2
+  return ahead ? Math.min(d, (w.cx - aheadX) ** 2 + (w.cz - aheadZ) ** 2) : d
+}
 
-/** a neighbour that is not part of the world (Build Ground: outside the layout, never loaded) is empty sky: ready */
+/** (the open sea is always there) */
 const neighboursReady = (cx: number, cz: number) => {
   for (let dz = -1; dz <= 1; dz++)
-    for (let dx = -1; dx <= 1; dx++) if (!data.has(chunkKey(cx + dx, cz + dz)) && (!layoutOnly || chunkInLayout(cx + dx, cz + dz))) return false
+    for (let dx = -1; dx <= 1; dx++) if (!data.has(chunkKey(cx + dx, cz + dz)) && !isSeaChunk(cx + dx, cz + dz)) return false
   return true
 }
 
@@ -263,7 +286,7 @@ const generate = (key: number, w: Want) => {
   generateChunk(seed, w.cx, w.cz, d, genOptions)
   const edits = pendingEdits.get(key)
   if (edits) {
-    for (const [i, id] of edits) d[i] = id
+    for (let k = 0; k < edits.length; k++) d[edits[k] % CHUNK_VOLUME] = Math.floor(edits[k] / CHUNK_VOLUME)
     pendingEdits.delete(key)
   }
   data.set(key, d)
@@ -274,7 +297,7 @@ const generate = (key: number, w: Want) => {
 const mesh = (key: number, w: Want) => {
   const isFar = wantsFar(key, w)
   const flowers = !isFar && wants3d(key, w)
-  const r = meshChunk(layoutOnly ? GROUND_LOOK_SEED : seed, w.cx, w.cz, (dx, dz) => data.get(chunkKey(w.cx + dx, w.cz + dz)), isFar, flowers)
+  const r = meshChunk(layoutOnly ? ISLES_LOOK_SEED : seed, w.cx, w.cz, (dx, dz) => dataAt(w.cx + dx, w.cz + dz), isFar, flowers)
   // (the game thread compares shapes by this: a circuit's colour / light change is patched in place)
   if (r.opaque) r.opaque.shape = shapeOf(r.opaque)
   if (r.water) r.water.shape = shapeOf(r.water)

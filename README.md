@@ -1,6 +1,6 @@
-# Builders Playground
+# Build Your Pixel Island
 
-Builders Playground (formerly Build A Fort and MineBuild) is an original voxel building game (Boxity game id: `builders-playground`; repository: `Builders-Playground`) built with Three.js + TypeScript, with multiplayer via [Colyseus](https://colyseus.io).
+Build Your Pixel Island is a voxel building game for 6 players a server, each with an island of their own in one sea, built with Three.js + TypeScript, with multiplayer via [Colyseus](https://colyseus.io). It grew out of Builders Playground (its own hosting id is `build-your-pixel-island`: see Production); the sections below the islands describe what the two share, and name places of the older game (lobby, Build Ground, title page) where they tell its history.
 
 ```
 client/   front end (Vite + Three.js + @colyseus/sdk)
@@ -20,59 +20,82 @@ npm run dev:server   # Colyseus server -> ws://localhost:2567
 npm run dev:client   # Vite dev server -> http://localhost:5173
 ```
 
-The title page has three ways to play: **Single Player** (your own maps, saved on this device; no server
-needed), **Private Room** (a map for you and your friends, joined with its code) and **Multiplayer** (maps
-open to everyone). Open a second tab or another device to see the other player.
+The game opens straight in a server, on the player's own island. Open a second tab or another device to see
+another player on theirs.
 
 To play from another device on the same network, open `http://<your-PC-IP>:5173`
 (run the client with `npm --prefix client run dev -- --host`). Without a Boxity hosting
 id the client connects to `ws://<page host>:2567` (the local server above).
 
-## The title page and its three ways to play (2026-12-24)
+## The islands (2026-12-28)
 
-Every map is a Build Ground (lobby, gate and the 160 x 160 valley, creative and peaceful). The title page
-(`client/src/ui/title/`) chooses where it lives:
+```
+ z = -96      [ 0 ]          [ 1 ]
+ z =   0   [ 5 ]      event      [ 2 ]          x = -96 .. 96
+ z =  96      [ 4 ]          [ 3 ]
+```
 
-| Way | Players | Where the map runs and is saved |
-| --- | --- | --- |
-| Multiplayer | up to 8 a map, open to everyone | a server room; the world is saved on the server |
-| Single Player | 1 | in a web worker of the page, saved in the browser's storage (IndexedDB) |
-| Private Room | 1 to 8, with its code only | a server room; the world is saved on the server |
-
-- **The page** is a valley at sunset painted once in code (`scene.ts`: sky, land and meadow layers of 480 x 270
-  and the name in blocks, no image files) and plain DOM: no 3D runs under it. MEDIUM and HIGH move it a little
-  (clouds, waterfall, lights on the lake, layers that follow the mouse: transforms and opacity only); LOW is still. The lists (`maps.ts`) are their own chunk, loaded once the page has settled.
-  An invite link (`?join=W05-7KQ`) or Boxity's Join button (`?roomId=`) skips it.
-- **Single player** (`client/src/solo/`): `worker.ts` runs the same `GameSession` as the server's rooms, and
-  `room.ts` looks like a Colyseus room to the game (`Network.joinSolo`), so prediction, chests, signs and
-  machines need no second code path. It saves 4 s after a change, when the game is paused, when the page is
-  hidden and on Save and Exit. One map can be open in one tab only (Web Locks). A map belongs to the Boxity
-  account that made it (or to the device, for a guest) and stays on this device.
-- **Private Room and Multiplayer** list the player's maps (`myWorlds` when signed in, the device's
-  `recentWorlds` for a guest) and make new ones. Multiplayer opens on **All maps**: every public map, whoever
-  made it and however long ago it was played, the ones with players on them first, 30 at a time with a Show
-  more button (`/api/worlds/browse?count=`, asked again every 5 s while open; private rooms are never in it).
-  **Maps I played** is its second list.
-- **Leaving**: the pause menu's Exit to Title (Save and Exit in single player). A join still running is given
-  up (`JoinGivenUp`): it never takes the player into a room afterwards.
-- **Modern blocks** (`server/src/sim/content/data/modern.ts`): about 70 kinds, 355 items with their colours, in the
-  creative inventory's first tab. Metal panels, fluted panels, hex tiles, LED panels and light bars in 16
-  colours; marble, glass bricks, living walls, lit windows, solar roofs; furniture and city things.
-
-## The valley (2026-12-24)
-
-The ground of every new map is a small landscape instead of flat grass (`server/src/sim/valley.ts`, generation
-102, `GEN_VALLEY`): a flat meadow past the gate to build on, a second flat glade, a snowy mountain with a waterfall
-and a glowing crystal cave, a river, a lake with an island, a spruce wood, maples and birches. **Nothing on it is
-built** (no houses, bridges, paths or lamps: those are the players' to make), and all of it can be changed.
-Only trees grow on it: no short grass, flowers, ferns, mushrooms or reeds, and lawns instead of flower beds in
-the lobby: the same views on HIGH draw 17-21 % fewer triangles than with them (LOW 2-6 %). Players can still plant them from the inventory.
-
-- **The same land in every map**, whatever its seed: the lobby walked in while a room is joined is the room's own.
-- **Planned once** (heights, then a list of everything on it by chunk; about 12,000 blocks), at the first chunk made; a chunk copies its
-  part. Water is in its settled shape, so nothing flows until a player changes something beside it.
-- **Older maps**: a flat ground (generation 101) with anything built on it stays flat for good. One nobody
-  has built on becomes the valley as it is opened (`WorldRoom.ts`, `solo/worker.ts`).
+- **No title page.** The page joins a server with a free island as it starts (`playPublic` in
+  `client/src/ui/index.ts`; asked for beside the engine's start, `warmJoin`). A friend's link (`?join=W05`,
+  from Invite Friends in the pause menu) or Boxity's Join button (`?roomId=`) leads into that server; when it is
+  full or gone, into another one, which says why. A lost connection is tried again by itself. Sent away (idle,
+  another tab), a panel says why with a Play button.
+- **Quick to open.** Nothing waits for Boxity's script but joining the room: the islands are made meanwhile
+  (`client/src/main.ts`), and the sound system starts as the player comes in. Page start to standing on the island
+  (`mb:shown`; built game, server on the same computer, processor 4x slower): 3.9 to 4.3 s on 4G, 6.7 to 6.9 s on
+  slow 4G. The settings Boxity's script starts with are not passed on (its graphics quality is High; a new
+  player starts on LOW), only what the player changes there.
+- **Six seats, six islands** (`server/src/sim/plots.ts`: the layout, `ROOM_SEATS`). An island is 48 x 48 of
+  grass with a beach and a dock with its player's name on the sign. The player comes in on theirs; H or the
+  button at the top goes to the event island and back.
+- **Every gate faces the event island** (`PLOT_TURN` in `plots.ts`: quarter turns from south; `plotColumn` gives a
+  place on an island as if its gate was on the south). A saved island is kept with its gate on the south and
+  turned with whichever place it is put on: blocks, stairs, doors, signs, chests and boats
+  (`server/src/sim/turns.ts`, used by `rooms/islands.ts`), so a house's front door still faces the gate.
+- **Only its player changes an island** (`mayBuild`; the server checks every edit, bucket, fire, piston and
+  flow in `sim/session.ts`, the browser mirrors it in `world/index.ts` `mayEdit` and says whose island it is).
+  Nobody changes the event island, the docks or the sea.
+- **The shore cannot be broken** (`isShore` in `plots.ts`), by its own player neither: the two steps of sand round
+  the grass and all that is under them hold the sea back, so however deep a player digs, no sea water runs in.
+  `setBlock` in `sim/session.ts` refuses every way of changing it (digging, pistons, blasts, water); a player can
+  build on top of it. An island saved with its shore dug through comes back whole, and the sea in it dries up
+  (`mendShores`).
+- **An island belongs to its player, not to the server** (`server/src/rooms/islands.ts`): saved on its own and
+  put on whichever place is free in the server they join next, with its chests, signs, furnaces and boats. An
+  account's goes by the account, a guest's by a secret kept in the browser.
+- **A boat for every player** (`berthBoat`, `callBoat` in `server/src/sim/session.ts`): one waits at the end of each
+  dock. Use it, or press Boat (R, or the button at the top): it comes to the player wherever they are and they are
+  in it. Row with the walking keys or the stick, Jump or Get Out leaves it on the nearest dry spot. It is not
+  saved and goes when its player leaves; nobody hits or takes one someone sits in. The browser rows its own boat
+  every frame with the server's own step (`client/src/world/rowing.ts`, `boatStep` in `server/src/sim/boats.ts`:
+  the same distance at any step length), so it moves at once and evenly on a slow connection too.
+- **Visit** (G, or the button at the top; `client/src/ui/friends/`): everyone in the server by name, whoever has
+  played longest first (their whole time in the game, kept with their island), with a button that goes to their
+  island's gate. A visitor looks round; only the island's player changes it.
+- **No loading screen between islands** (`goTo` in `client/src/ui/index.ts`, `prepare` in `client/src/voxel/index.ts`):
+  with a short view distance (LOW, islands built full) the land there is made while the player still stands here,
+  and they step onto it when it is in: 0.3 to 0.5 s on a weak phone. Visit, My Island and Event Island all go this way.
+- **The event island** in the middle (`server/src/sim/eventIsland.ts`): now Happy New Year, with the banner, 2027
+  in lamps, a countdown and, on MEDIUM and HIGH, fireworks (`client/src/event/`). The pictures are painted in
+  code on one texture (`client/src/world/boards.ts`). For the next event change `eventIsland.ts` and
+  `event/art.ts`.
+- **The sea** is two meshes for all of it (`client/src/world/sea.ts`), not chunks: open sea chunks are never
+  meshed. LOW draws it solid, MEDIUM and HIGH see through it.
+- **Single player** (`client/src/solo/`, all six islands the player's, saved in the browser) and private rooms
+  still work in the code, but nothing on screen opens them since the title page went. The performance test
+  opens a single player map.
+- **Tests**: `cd server && npx tsx scripts/islestest.ts` (who may build where, gates, the shore, islands that
+  move between servers and turn, boats), `npm run loadtest`, `npm --prefix client run perftest`.
+- **Modern blocks** (`server/src/sim/content/data/modern.ts`): about 150 kinds, 435 items with their colours, in the
+  creative inventory's first tab; a new player's hotbar starts with nine of them (`STARTER_HOTBAR`). Metal panels, fluted panels, hex tiles, LED panels and light bars in 16
+  colours; marble, glass bricks, living walls, lit windows, solar roofs; furniture and city things. The newest 45, first in the tab: pink marble, crystal and flower walls, fish scale tiles, sunset glass, aurora and
+  neon wave panels, honeycomb and pool lights, star parquet, zen sand, a crystal chandelier, neon heart / palm / bolt
+  signs, string lights, monstera, bonsai, orchid, floating and LED stairs, bar counter, wall oven, RGB gaming PC, curved
+  monitor, hologram globe, lava lamp, marble fountain, balloon dog, pergola roof and more. Neon, screens and LEDs are
+  drawn at full light (`LIT_TILE` in `voxel/glows.ts`), so they shine in a dark room. The 35 before them: skyscraper glass, corten steel, wave and geometric
+  panels, walnut and bamboo panels, microcement, chevron and galaxy floors, an RGB LED wall, cable railing,
+  laptop desk, wall clock, round mirror, kitchen island, digital piano, fire pit, water wall, drone and more.
+  All painted in code (`voxel/textures.ts`; the atlas has room for 5 more pictures).
 - **Cheap to draw**: far chunks have solid leaves (`FAR_LEAVES`, a filled copy of each leaf picture: no second
   draw call a region), stairs as whole blocks and lamp light in coarser steps; LOW and MEDIUM light leaves flat
   near the player too, so their faces merge (`voxel/mesher.ts`).
@@ -896,11 +919,13 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
     new phase (and its wave) during the run.
 
   All pass, with averages of 0.6 ms or less.
-- **Client performance test** (`cd client && npm run perftest`, `client/scripts/perftest.mjs`). It
-  starts its own Vite and headless Chrome, builds each scene in single player and measures FPS, draw
-  calls and triangles:
-  - scenes: open land, a village, a raid, a 400-wire field, 40 carts, the Cinderlands, the Drift;
-  - desktop HIGH, and phone LOW with the CPU slowed 4x.
+- **Client performance test** (`npm run build`, then `npm --prefix client run perftest`;
+  `client/scripts/perftest.mjs`). It starts its own game server, Vite and headless Chrome, joins rooms as a
+  player does and measures FPS, draw calls, triangles and main-thread work:
+  - scenes: the player's island, all six from above, the event island by day and night, six islands built full
+    (`full.mjs`), a 400-wire field, a city, a neighbourhood, a single player map;
+  - desktop HIGH, phone LOW and weak PC LOW (1366 x 768), the last two with the CPU slowed 4x
+    (`-- --only desktop`, `phone` or `weakpc`: they can run side by side).
 
   It exits 1 when a budget breaks. A save's world-list picture (`ui.snapshot`, drawn between frames)
   leaves `renderer.info` with the last frame's own counts. Before, the two added up: the test and the
@@ -1125,10 +1150,11 @@ island out of what comes.
   - **Options > Controls > Touch Controls**: Auto (the above), ON or OFF (pinned; same store as
     `?touch=`).
 - **Touch controls** (`client/src/ui/joystick/`):
-  - a thumbstick on the left that jumps to where the thumb lands. Past a small dead zone it walks
-    at the keyboard's speed (4.3 blocks a second, the same game on every screen), however far it is
-    pushed. **Sprint** like a keyboard's double-tap W: push forward, let go, and push forward again
-    within 0.45 s (the knob turns gold); it lasts while the stick stays forward;
+  - a thumbstick on the left that jumps to where the thumb lands. Past a small dead zone the
+    farther it is pushed the faster it walks, up to 4.3 blocks a second (sprint 5.6; the keyboard's 5.4
+    and 7.0 are too fast to steer with a thumb: `TOUCH_PACE` in `control/index.ts`). **Sprint** like a keyboard's double-tap W: push forward, let go, and push forward again
+    within 0.45 s (the knob turns gold); it lasts while the stick stays forward. Steering to the side
+    and forward again is no second push;
   - on the right, two rows in portrait and landscape: **Use** and **Attack** (big, red) above,
     sneak (a toggle) and jump (big) below, clear of the minimap; in creative a **Fly** / **Land** pill
     over Attack;
@@ -1166,7 +1192,8 @@ island out of what comes.
     LOW. A phone below 48 fps shows boxes (with names) until it is back at 57 fps or more.
   - **Cost.** Each avatar now shares one skeleton between its body parts; there used to be six, each
     uploading its bones every frame. On a phone-speed CPU, 4 avatars went from costing 30 fps to
-    about 10. Avatars out of view are not drawn.
+    about 10. Avatars out of view, or past the fog, are neither
+    drawn nor posed, and a far one who stands still keeps last frame's bones (3 frames of 4).
   - **In their hands.** Other players hold what they hold: the item in the main hand and the off
     hand (a block in front of the fist, a tool or a sword with its handle in the fist, a torch
     pointing forwards, a shield on the forearm). The server puts the ids in the room state from its
@@ -1715,16 +1742,15 @@ Four things that give a reason to come back, all original content, single player
 
 ```bash
 npm run build      # once: the test runs server/build
-npm run loadtest   # 25 bots in one world, then the client's fps as the 25th player
-npm --prefix client run loadtest -- --bots 25 --seconds 60 --fps-seconds 20 --no-browser --profile --out report.json
+npm run loadtest   # 6 bots in one room, then the client's fps as the 6th player
+npm --prefix client run loadtest -- --bots 6 --seconds 60 --fps-seconds 20 --no-browser --profile --out report.json
 ```
 
 `client/scripts/loadtest.mjs` runs everything on this machine and removes it afterwards: the
 game server from `server/build` on a free port (saving into a temp folder), a stand-in for
-Boxity's token check (bots get accounts, so the creator's invite code makes five of them
-members and the world fills all 25 seats), 25 bots (builders mining near the spawn, players
-standing around, explorers walking out and asking for chunks like a real client), and, with
-Chrome or Edge installed, the Vite dev server and headless Chrome joining as the 25th player:
+Boxity's token check (bots get accounts), 6 bots (builders mining on their own islands, players
+standing around, explorers going from island to island and asking for chunks like a real client), and, with
+Chrome or Edge installed, the Vite dev server and headless Chrome joining as the 6th player:
 desktop (HIGH, 2x pixels) and phone (LOW, CPU 4x slower). It prints pass / fail lines against
 the performance budgets, saves a JSON report, and exits with 1 when a line fails. `--profile`
 also saves a CPU profile per browser run (open it in Chrome DevTools).
@@ -1732,7 +1758,7 @@ also saves a CPU profile per browser run (open it in Chrome DevTools).
 The server only answers `GET /api/stats` (CPU, memory, event loop delay, tick times) when
 `STATS_KEY` is set, and only to requests sending it in `x-stats-key`; the load test sets it.
 
-Last run (Ryzen 7 250, Radeon 780M integrated GPU): server tick 0.42 ms average (worst 10 ms)
+Last run of the older game with 25 players (Ryzen 7 250, Radeon 780M integrated GPU): server tick 0.42 ms average (worst 10 ms)
 of 100 ms, CPU 6 % of one core (peak 11 %), 114 MB; mining round trip 2.3 ms (95th percentile
 6.7 ms); 2.4 kB/s download per player. Desktop HIGH about 144 fps (95 % of frames above 140),
 76 draw calls, 199k triangles; phone LOW with a 4x slower CPU 132 fps (95 % of frames above 71),
@@ -1740,9 +1766,10 @@ of 100 ms, CPU 6 % of one core (peak 11 %), 114 MB; mining round trip 2.3 ms (95
 On LOW, other players are simple figures: two fully dressed avatars took half of every frame on
 the slowed phone. Every preset also keeps under its triangle budget (LOW 100k on screen, MEDIUM and HIGH 300k):
 when a view stays above 90 % of it for a second (hilly worlds, lots of building), or any frame
-goes past it (turning towards a busy view), the render
-distance pulls in by half a chunk (the fog follows), again each second while it is still above,
-down to 2 chunks. It steps back out by half a chunk when the view, scaled to the wider distance,
+goes past it, or would when the player turns (`busiestView`), the render
+distance pulls in (the fog follows), in one step to the widest one where every way round fits
+(`radiusFor`), down to 2 chunks. (Half a chunk at a time, as before 2026-12-28, took 18 s from the open
+sea's far view to a full server's islands: 127k triangles on LOW at a turn meanwhile.) It steps back out by half a chunk when the view, scaled to the wider distance,
 would stay under 80 % for 4 seconds, never past where it started. Choosing another preset or
 distance hands control back to the player (`client/src/main.ts`, `guardTriangles`). Each preset also caps how many terrain regions are
 re-merged per frame (`regionRebuilds`: LOW 1, MEDIUM 3, HIGH 8). With 25 players building
@@ -1875,7 +1902,7 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
     `client/src/voxel/atlas.ts`; about 3 s later on that phone). Whatever needs the pixels first paints
     the rest at once: entering a world, the held block, particles. An icon paints only its own tiles
     (the title's mode cards show two). The pixels are the same either way (checked by hash).
-  - **The sound system** starts 1 s after the menu shows, or at the first tap or key if that comes
+  - **The sound system** starts as the player comes onto their island, or at the first tap or key if that comes
     first (`Audio.start`). Making the browser's audio engine took about 0.4 s on that phone, and it is
     silent until a tap anyway. Volumes set before it exists are kept for it.
   - **The painted title picture** is painted 1.2 s after the first frame, and only if the photo is
@@ -2009,22 +2036,22 @@ npm run build   # client -> client/dist, server -> server/build
 npm start       # runs server/build/index.js
 ```
 
-The game ships to Boxity Legion (game id `builders-playground`) from GitHub Actions
+The game ships to Boxity Legion (game id `build-your-pixel-island`) from GitHub Actions
 (`.github/workflows/deploy.yml`): `main` deploys the `prod` channel, `dev` the `dev` channel,
 each push to the live platform and (once `LEGION_DEPLOY_TOKEN_STAGE` exists) to stage.
 
 1. **Server image.** `server/Dockerfile` builds the game server (node 24 alpine, runs as
    the non-root `node` user, node is PID 1 so SIGTERM reaches it). The workflow pushes it to
-   `ghcr.io/<owner>/builders-playground-server:<channel>-<sha>`; make that package public once after
+   `ghcr.io/<owner>/build-your-pixel-island-server:<channel>-<sha>`; make that package public once after
    the first push so Legion can pull it.
-2. **Deploy call.** A JSON `POST /v1/apps/builders-playground/deploy` with the channel, image,
-   version (the commit) and `seatCap` 40 (a map takes 8 players, `ROOM_SEATS`; a pod runs several
-   maps: 5 full ones took 12 % of a fast core at most and 126 MB). The matchmaker fills a pod to 40
+2. **Deploy call.** A JSON `POST /v1/apps/build-your-pixel-island/deploy` with the channel, image,
+   version (the commit) and `seatCap` 36 (a map takes 6 players, `ROOM_SEATS`; a pod runs six full
+   maps: 40 players in 5 took 12 % of a fast core at most and 126 MB). The matchmaker fills a pod to 36
    players, then starts the next pod, and scales back to zero when everyone leaves.
 3. **Frontend.** `client/dist` is zipped (without source maps) and uploaded for the same
-   version. It is served at `https://builders-playground.play.bloxity.io` (prod) and
-   `https://builders-playground.dev.play.bloxity.io` (dev); the backend's HTTP API is
-   `https://builders-playground.host.bloxity.io` (dev: `builders-playground.dev.host.bloxity.io`; the
+   version. It is served at `https://build-your-pixel-island.play.bloxity.io` (prod) and
+   `https://build-your-pixel-island.dev.play.bloxity.io` (dev); the backend's HTTP API is
+   `https://build-your-pixel-island.host.bloxity.io` (dev: `build-your-pixel-island.dev.host.bloxity.io`; the
    page picks its own channel's: `hostedApi` in `client/src/network/api.ts`).
 
 Legion injects `PORT`, `MONGODB_URI`, `BLOXITY_GAME_ID` and the rest; `/health` answers at

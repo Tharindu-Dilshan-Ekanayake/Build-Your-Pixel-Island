@@ -263,12 +263,13 @@ const BOAT_PARTS: Part[] = [
   { size: [2, 8, 26], uv: [0, 28], pivot: [-8, 6, 0] },
   { size: [2, 8, 26], uv: [0, 28], pivot: [8, 6, 0] },
   { size: [14, 8, 2], uv: [56, 28], pivot: [0, 6, -12] },
-  // the bow: two short sides turned in, a post where they meet, its floor in two steps
+  // the bow: two short sides turned in, a post where they meet, its floor in three steps (the third at the end
+  // of the list) that reach under the sides: no sea shows through
   { size: [2, 8, 11], uv: [56, 38], pivot: [-4.2, 6, 15.6], rot: [0, 0.93, 0] },
   { size: [2, 8, 11], uv: [56, 38], pivot: [4.2, 6, 15.6], rot: [0, -0.93, 0] },
   { size: [2, 10, 2], uv: [90, 28], pivot: [0, 7, 19] },
-  { size: [12, 4, 3], uv: [82, 40], pivot: [0, 2, 12.5] },
-  { size: [6, 4, 3], uv: [82, 47], pivot: [0, 2, 15.5] },
+  { size: [14, 4, 3], uv: [82, 40], pivot: [0, 2, 12.5] },
+  { size: [10, 4, 2], uv: [82, 47], pivot: [0, 2, 15] },
   // the seats: the rower's in the middle, one at the stern
   { size: [14, 2, 5], uv: [0, 62], pivot: [0, 6, -1] },
   { size: [14, 2, 4], uv: [0, 62], pivot: [0, 6, -9] },
@@ -276,7 +277,8 @@ const BOAT_PARTS: Part[] = [
   ...[-1, 1].flatMap(s => [
     { size: [18, 1, 1] as [number, number, number], uv: [40, 62] as [number, number], pivot: [s * 9, 10.5, 4] as [number, number, number], offset: [s * 5, 0, 0] as [number, number, number], rot: [0, 0, s * -0.5] as [number, number, number], swing: s * 0.5, swingY: true },
     { size: [6, 1, 3] as [number, number, number], uv: [40, 66] as [number, number], pivot: [s * 9, 10.5, 4] as [number, number, number], offset: [s * 15, 0, 0] as [number, number, number], rot: [0, 0, s * -0.5] as [number, number, number], swing: s * 0.5, swingY: true }
-  ])
+  ]),
+  { size: [5, 4, 2], uv: [82, 54], pivot: [0, 2, 17] }
 ]
 const ROBE_BODY: Part[] = [
   { size: [8, 8, 8], uv: [0, 0], pivot: [0, 28, 0] },

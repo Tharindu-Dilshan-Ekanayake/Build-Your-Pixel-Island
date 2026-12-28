@@ -30,7 +30,7 @@ export const touchActions = (): 'buttons' | 'tap' => {
 }
 
 /**
- * Touch controls (phones and tablets): a thumbstick on the left (it walks at the keyboard's speed;
+ * Touch controls (phones and tablets): a thumbstick on the left (the farther it is pushed the faster;
  * push forward twice quickly to sprint); Attack, Use, jump and sneak on the right; map / inventory / menu at the top. Drag the world to look.
  *  - Attack (held): mine the block under the crosshair; a monster in reach is struck, again each time
  *    the swing is charged, and aim assist turns towards one near the crosshair.
@@ -59,6 +59,8 @@ export default class Joystick {
   private stickId = -1
   /** the stick was forward last time / sprinting (double push) / when it last went forward */
   private stickForward = false
+  /** let go, or back in the middle, since it was last pushed forward */
+  private stickRested = true
   private stickSprint = false
   private lastForwardAt = -1e9
   private stickHome = { x: 0, y: 0 }
@@ -144,12 +146,15 @@ export default class Joystick {
     k.right = x > 0.35
     k.left = x < -0.35
     // sprint like a keyboard's double-tap W: push forward, let go (or back to the middle), push forward
-    // again within SPRINT_TAP_MS; it lasts while the stick stays forward. Walking is the keyboard's speed.
+    // again within SPRINT_TAP_MS; it lasts while the stick stays forward. Steered to the side and forward
+    // again is no second push: that made a turn a sprint.
     const forward = k.forward
+    if (x === 0 && y === 0) this.stickRested = true
     if (forward && !this.stickForward) {
       const now = performance.now()
-      if (now - this.lastForwardAt < SPRINT_TAP_MS) this.stickSprint = true
+      if (this.stickRested && now - this.lastForwardAt < SPRINT_TAP_MS) this.stickSprint = true
       this.lastForwardAt = now
+      this.stickRested = false
     }
     if (!forward) this.stickSprint = false
     this.stickForward = forward

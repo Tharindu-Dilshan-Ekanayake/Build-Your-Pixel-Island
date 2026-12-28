@@ -120,7 +120,7 @@ export default class Audio {
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera
     // play / pause music and ambience (audio is only unlocked by a gesture); the first gesture also makes
-    // the sound system if the menu's quiet moment has not yet
+    // the sound system if coming onto the island has not yet
     document.addEventListener('pointerlockchange', () => this.syncBgm())
     const unlock = () => {
       this.start()
@@ -138,8 +138,8 @@ export default class Audio {
 
   /**
    * Make the sound system: the browser's audio engine (about 0.4 s on a slow phone, and silent until a
-   * tap anyway), the music, the ambience and the sounds (made in a worker). Called once the menu shows,
-   * or by the first tap / key if that comes sooner; nothing the second time.
+   * tap anyway), the music, the ambience and the sounds (made in a worker). Called as the player
+   * comes onto their island, or by the first tap / key if that comes sooner; nothing the second time.
    */
   start() {
     if (this.ready) return

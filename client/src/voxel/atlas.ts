@@ -7,7 +7,7 @@
  * Also renders isometric inventory icons for block items.
  */
 import * as THREE from 'three'
-import { BLOCK_DEFS, BOX_TILES, FACE_TILES, PARTNER_ID, bedFoot, bedPartner, isBed, isBedHead, TEXTURE_NAMES, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE, RENDER, RENDER_CROSS, RENDER_SHAPE, RENDER_TORCH } from '../../../server/src/sim/blocks.ts'
+import { BLOCK_DEFS, BOX_TILES, CROSS_BOX, CROSS_TILE, FACE_TILES, PARTNER_ID, bedFoot, bedPartner, isBed, isBedHead, TEXTURE_NAMES, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE, RENDER, RENDER_CROSS, RENDER_SHAPE, RENDER_TORCH } from '../../../server/src/sim/blocks.ts'
 import { KIND_CODE, MODEL_PART, SHAPE_KIND, modelParts, shapeBoxes, shapeVariant } from '../../../server/src/sim/shapes.ts'
 import { ATLAS_TILES } from './atlasTiles'
 import { ATLAS_SIZE, ATLAS_STEPS, atlasPixels, cutoutOf, oreOf, paintAllSteps, paintStep, stepDone, tilePos } from './atlasPaint'
@@ -234,6 +234,15 @@ const drawShapeIcon = (g: CanvasRenderingContext2D, id: number, tint: string | n
   const order: number[] = []
   for (let k = 0; k < iconBoxes.length; k += 6) order.push(k)
   order.sort((a, b) => key(a) - key(b))
+  // what stands wholly over another box is drawn after it (a counter's top over the light under it)
+  const under = (a: number, b: number) =>
+    iconBoxes[a + 4] <= iconBoxes[b + 1] && iconBoxes[a] < iconBoxes[b + 3] && iconBoxes[b] < iconBoxes[a + 3] && iconBoxes[a + 2] < iconBoxes[b + 5] && iconBoxes[b + 2] < iconBoxes[a + 5]
+  if (!model)
+    for (let i = order.length - 2; i >= 0; i--) {
+      let to = i
+      for (let j = i + 1; j < order.length; j++) if (under(order[j], order[i])) to = j
+      if (to > i) order.splice(to, 0, order.splice(i, 1)[0])
+    }
   const across = mx1 - mx0 + (mz1 - mz0)
   const s = (ICON - 4) / Math.max(across, across / 2 + (my1 - my0))
   const left0 = ICON / 2 - ((mx1 - mz0 + (mx0 - mz1)) / 2) * s
@@ -269,6 +278,24 @@ const drawShapeIcon = (g: CanvasRenderingContext2D, id: number, tint: string | n
     g.fillRect(16 - z1, 16 - y1, d, h)
   }
   g.setTransform(1, 0, 0, 1, 0, 0)
+  // a pot's plant, a fire's flames: they stand in the middle, facing the viewer, from the top of what holds them
+  const cross = CROSS_TILE[id]
+  if (cross < 0 || model) return
+  const [inset, y0, y1] = [CROSS_BOX[id * 3], CROSS_BOX[id * 3 + 1], CROSS_BOX[id * 3 + 2]]
+  let foot = y0
+  for (let k = 0; k < iconBoxes.length; k += 6) if (iconBoxes[k] < 8 && iconBoxes[k + 3] > 8 && iconBoxes[k + 2] < 8 && iconBoxes[k + 5] > 8) foot = Math.max(foot, iconBoxes[k + 4])
+  if (foot >= y1) return
+  const w = (16 - 2 * inset) * s * 1.35
+  const [mx, my] = proj(8, y1, 8)
+  g.drawImage(tileCanvas(cross, null), 0, 0, 16, (16 * (y1 - foot)) / (y1 - y0), mx - w / 2, my, w, (y1 - foot) * s)
+}
+/** one thin sheet across the block (neon signs, string lights): its picture says it all */
+const isSheet = (id: number) => {
+  if (SHAPE_KIND[id] !== KIND_CODE.boxes || CROSS_TILE[id] >= 0) return false
+  iconBoxes.length = 0
+  shapeBoxes(id, 0, 0, 0, () => 0, false, iconBoxes)
+  const [x0, , z0, x1, , z1] = iconBoxes
+  return iconBoxes.length === 6 && x1 - x0 === 16 && z1 - z0 === 1
 }
 /** small shapes (a flower pot, a lantern) drawn small: scaled up to fill the icon */
 let iconCopy: HTMLCanvasElement | null = null
@@ -302,11 +329,11 @@ const fillIcon = (g: CanvasRenderingContext2D) => {
   g.imageSmoothingEnabled = false
   g.drawImage(iconCopy, x0, y0, w, h, (ICON - w * k) / 2, (ICON - h * k) / 2, w * k, h * k)
 }
-/** a door's icon: both halves, flat */
-const drawDoorIcon = (g: CanvasRenderingContext2D, id: number) => {
+/** a door's icon: both halves, flat, in its paint */
+const drawDoorIcon = (g: CanvasRenderingContext2D, id: number, tint: string | null) => {
   const w = ICON / 2
-  g.drawImage(tileCanvas(FACE_TILES[PARTNER_ID[id] * 6 + 4], null), 0, 0, 16, 16, (ICON - w) / 2, 0, w, ICON / 2)
-  g.drawImage(tileCanvas(FACE_TILES[id * 6 + 4], null), 0, 0, 16, 16, (ICON - w) / 2, ICON / 2, w, ICON / 2)
+  g.drawImage(tileCanvas(FACE_TILES[PARTNER_ID[id] * 6 + 4], tint), 0, 0, 16, 16, (ICON - w) / 2, 0, w, ICON / 2)
+  g.drawImage(tileCanvas(FACE_TILES[id * 6 + 4], tint), 0, 0, 16, 16, (ICON - w) / 2, ICON / 2, w, ICON / 2)
 }
 
 let iconOut: CanvasRenderingContext2D | null = null
@@ -333,9 +360,10 @@ export const blockIcon = (block: number, name: string): string | null => {
     g.clearRect(0, 0, ICON, ICON)
     const tint = TINTS[TINT[d.id]] ?? null
     if (RENDER[d.id] === RENDER_SHAPE) {
-      if (SHAPE_KIND[d.id] === KIND_CODE.door) drawDoorIcon(g, d.id)
+      if (SHAPE_KIND[d.id] === KIND_CODE.door) drawDoorIcon(g, d.id, tint)
       // ladders and chains: their flat texture (thin boxes make a poor picture)
       else if (SHAPE_KIND[d.id] === KIND_CODE.ladder || SHAPE_KIND[d.id] === KIND_CODE.chain) g.drawImage(tileCanvas(FACE_TILES[d.id * 6 + 4], null), 0, 0, 16, 16, 8, 8, 32, 32)
+      else if (isSheet(d.id)) g.drawImage(tileCanvas(FACE_TILES[d.id * 6 + 4], tint), 0, 0, 16, 16, 4, 4, 40, 40)
       // rails: their track seen from above
       else if (SHAPE_KIND[d.id] === KIND_CODE.rail) g.drawImage(tileCanvas(FACE_TILES[d.id * 6 + 2], null), 0, 0, 16, 16, 8, 8, 32, 32)
       else {

@@ -49,6 +49,17 @@ export class ChestStore {
     return out
   }
 
+  /** the chest leaves memory with its island (saved already): nobody is told, nothing drops */
+  drop(key: string) {
+    this.chests.delete(key)
+    this.dirty.delete(key)
+  }
+
+  /** put a saved chest back (one island's: load() is for a whole world) */
+  put(key: string, slots: unknown) {
+    if (KEY_RE.test(key) && Array.isArray(slots)) this.chests.set(key, cleanSlots(slots))
+  }
+
   /** non-empty chests for saving */
   toJSON(): [string, Slots][] {
     const out: [string, Slots][] = []

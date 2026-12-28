@@ -1,24 +1,23 @@
 #!/usr/bin/env node
 /**
- * Load test: 8 bot players in one room (Build Ground: 8 a room), then the client's fps as the 8th player.
+ * Load test: 6 bot players in one room (a room seats 6), then the client's fps as the 6th player.
  *
  *   npm run build                      (once: the test runs server/build)
  *   npm run loadtest                   (from the project root)
- *   npm --prefix client run loadtest -- --bots 8 --seconds 60 --fps-seconds 20 --no-browser --out report.json --profile
+ *   npm --prefix client run loadtest -- --bots 6 --seconds 60 --fps-seconds 20 --no-browser --out report.json --profile
  *   (--profile also saves a CPU profile of each browser run next to the report, for Chrome DevTools)
  *
  * Everything runs on this machine and is removed afterwards:
  * - a stand-in for Boxity's token check, only for this test: bots get accounts, so the creator's
- *   invite code can make some of them members (a Build Ground room keeps no reserved seats: 8 for anyone)
+ *   invite code can make some of them members (these rooms keep no reserved seats: 6 for anyone)
  * - the game server from server/build on a free port, saving into a temp folder, with STATS_KEY set
  *   so GET /api/stats answers (CPU, memory, event loop delay, tick times)
  * - bots: bot 0 creates the world, the others join it by id (the last five with the invite code).
- *   Builders walk on the ground just past the gate and mine / place there (the whole room's ground);
- *   idlers stand and look around; explorers walk outwards and ask for the chunks they reach (like a
- *   client at render distance 5)
+ *   Builders walk on their own island and mine / place there (each player has one, and may change only
+ *   that); idlers stand and look around; explorers go from island to island over the sea and ask for the
+ *   chunks they reach (like a client at render distance 5)
  * - client fps (needs Chrome or Edge): one bot leaves, the Vite dev server and headless Chrome join as
- *   the last player (the page joins the room by itself, as Build Ground does) in the lobby, the builders in view,
- *   turning around slowly. Desktop (HIGH) and phone (LOW, CPU 4x slower). Where headless Chrome is not
+ *   the last player, on an island of its own, the builders' in view, turning around slowly. Desktop (HIGH) and phone (LOW, CPU 4x slower). Where headless Chrome is not
  *   held to 60 Hz, fps shows how fast it could go; where it is (a real GPU), one late frame in the run
  *   already reads 59.9.
  */
@@ -43,15 +42,15 @@ const opt = (name, fallback) => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback
 }
-const BOTS = Math.max(2, Math.min(25, Number(opt('bots', 8))))
+const BOTS = Math.max(2, Math.min(6, Number(opt('bots', 6))))
 const SECONDS = Math.max(10, Number(opt('seconds', 60)))
 const FPS_SECONDS = Math.max(5, Number(opt('fps-seconds', 20)))
 const BROWSER = !argv.includes('--no-browser')
 const PROFILE = argv.includes('--profile')
-const OUT = opt('out', join(tmpdir(), `minecraft-loadtest-${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
+const OUT = opt('out', join(tmpdir(), `pixelisland-loadtest-${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
 const WORLD_NAME = 'Load Test World'
-/** bots joining with the invite code (members: the reserved seats) */
-const INVITED = 5
+/** bots joining with the invite code (members of the room) */
+const INVITED = 3
 
 /** pass / fail lines of the report (the server ticks 10 times a second: 100 ms per tick) */
 const BUDGET = {
@@ -134,7 +133,7 @@ if (!existsSync(serverEntry)) {
   console.error('server/build is missing: run `npm run build` first')
   process.exit(1)
 }
-const { GROUND_GATE, GROUND_Y } = await import(pathToFileURL(join(SERVER_DIR, 'build', 'sim', 'ground.js')).href)
+const { LAND_Y, LAYOUT_HALF, PLOTS } = await import(pathToFileURL(join(SERVER_DIR, 'build', 'sim', 'plots.js')).href)
 const { B } = await import(pathToFileURL(join(SERVER_DIR, 'build', 'sim', 'blocks.js')).href)
 
 // Boxity's token check, for this test only: "loadtest-<name>" is the account "lt_<name>"
@@ -149,7 +148,7 @@ await new Promise(r => verifier.listen(VERIFY_PORT, '127.0.0.1', r))
 cleanup.push(() => new Promise(r => verifier.close(r)))
 
 const PORT = await freePort()
-const DATA = mkdtempSync(join(tmpdir(), 'minecraft-loadtest-'))
+const DATA = mkdtempSync(join(tmpdir(), 'pixelisland-loadtest-'))
 cleanup.push(() => rmSync(DATA, { recursive: true, force: true }))
 const STATS_KEY = randomUUID()
 const server = spawn(process.execPath, [serverEntry], {
@@ -184,7 +183,7 @@ const takeStats = async () => {
 }
 
 // ------------------------------------------------------------ 2. bots
-const TYPES = ['inv_state', 'roster', 'joined', 'sleepers', 'morning', 'pickup', 'hurt', 'explosion', 'arrow', 'chest', 'furnace_reply', 'sleep_result', 'afk_warn', 'afk_kick', 'map_players']
+const TYPES = ['inv_state', 'plot', 'knobs', 'roster', 'joined', 'sleepers', 'morning', 'pickup', 'hurt', 'explosion', 'arrow', 'chest', 'furnace_reply', 'sleep_result', 'afk_warn', 'afk_kick', 'map_players']
 const bots = []
 let worldId = ''
 let phase = 'join'
@@ -238,10 +237,9 @@ for (let i = 1; i < BOTS; i++) {
 }
 log(`${bots.length}/${BOTS} bots in ${worldId}${joinErrors.length ? ` (refused: ${joinErrors.join('; ')})` : ''}`)
 
-// roles: 2 of 5 build on the ground past the gate, 1 of 5 stands and looks around, 2 of 5 explore
-const spawnPos = creator.welcome.spawn
-// (where the builders walk round: a little way into the ground, in view from the lobby)
-const buildAt = { x: GROUND_GATE.x, z: GROUND_GATE.z - 16 }
+// roles: 2 of 5 build on their own islands, 1 of 5 stands and looks around, 2 of 5 explore
+const plots = bots.map(b => b.welcome?.plot)
+if (new Set(plots).size !== bots.length || plots.some(p => !PLOTS[p])) joinErrors.push(`islands given: ${plots.join(', ')}`)
 const CHUNK = 16
 const VIEW = 5
 for (const b of bots) {
@@ -249,15 +247,17 @@ for (const b of bots) {
   b.role = r < 2 ? 'builder' : r === 2 ? 'idler' : 'explorer'
   b.angle = (b.i / BOTS) * Math.PI * 2
   b.radius = 4 + (b.i % 7) * 3
-  b.x = spawnPos.x + Math.cos(b.angle) * b.radius
-  b.z = spawnPos.z + Math.sin(b.angle) * b.radius
+  const [hx, hz] = PLOTS[b.welcome?.plot] ?? PLOTS[0]
+  b.home = { x: hx, z: hz }
+  b.x = hx + Math.cos(b.angle) * b.radius
+  b.z = hz + Math.sin(b.angle) * b.radius
   b.ry = b.angle
   b.dug = null
   b.cx = NaN
   b.cz = NaN
 }
-// (the meadow past the gate, where they build, is flat, like the lobby; further out they walk on through the hills)
-const eyeAt = () => GROUND_Y + 1 + 1.62
+// (every island is as high as the others; the explorers cross the sea at that height)
+const eyeAt = () => LAND_Y + 1 + 1.62
 const requestChunks = b => {
   const cx = Math.floor(b.x / CHUNK)
   const cz = Math.floor(b.z / CHUNK)
@@ -282,15 +282,15 @@ const stepBots = () => {
   for (const b of bots) {
     if (b.closed) continue
     if (b.role === 'builder') {
-      // a slow walk round a spot on the ground; every 3 s dig the block underfoot, then fill it back with dirt
+      // a slow walk round the middle of the island; every 3 s dig the block underfoot, then fill it back with dirt
       b.angle += 0.012
-      b.x = buildAt.x + Math.cos(b.angle) * b.radius
-      b.z = buildAt.z + Math.sin(b.angle) * b.radius
+      b.x = b.home.x + Math.cos(b.angle) * b.radius
+      b.z = b.home.z + Math.sin(b.angle) * b.radius
       b.ry = b.angle + Math.PI / 2
       if ((tick + b.i * 3) % 30 === 0) {
         const x = Math.floor(b.x)
         const z = Math.floor(b.z)
-        const y = GROUND_Y
+        const y = LAND_Y
         b.pending = { x, y, z, at: performance.now() }
         b.room.send('break', { x, y, z })
         b.dug = { x, y, z }
@@ -303,8 +303,10 @@ const stepBots = () => {
       if ((tick + b.i) % 20 !== 0) continue
       b.ry += 0.8
     } else {
-      // walks outwards at walking speed, turning a little; asks for the chunks it reaches
+      // goes on at walking speed, turning a little, and back from the edge of the world; asks for the
+      // chunks it reaches
       b.angle += (Math.random() - 0.5) * 0.1
+      if (Math.max(Math.abs(b.x), Math.abs(b.z)) > LAYOUT_HALF - 6) b.angle = Math.atan2(-b.z, -b.x)
       b.x += Math.cos(b.angle) * 0.43
       b.z += Math.sin(b.angle) * 0.43
       b.ry = b.angle
@@ -370,7 +372,7 @@ const report = {
   clientSkipped: ''
 }
 
-// ------------------------------------------------------------ 4. client fps as the 25th player
+// ------------------------------------------------------------ 4. client fps as the last player
 const chrome = BROWSER ? findChrome() : null
 if (!BROWSER) report.clientSkipped = 'skipped (--no-browser)'
 else if (!chrome) report.clientSkipped = 'skipped: Chrome / Edge not found (set CHROME_PATH)'
@@ -404,22 +406,17 @@ else {
         await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
         await page.send('Emulation.setCPUThrottlingRate', { rate: 4 })
       }
-      await page.goto(`http://127.0.0.1:${VITE}/?server=ws://127.0.0.1:${PORT}`)
+      // (the link of this room: the page goes straight into it, one island is free)
+      await page.goto(`http://127.0.0.1:${VITE}/?server=ws://127.0.0.1:${PORT}&join=${worldId}${invite ? `-${invite}` : ''}`)
       let ready = false
       for (let i = 0; i < 120 && !ready; i++) {
         await sleep(250)
         ready = await page.eval('!!window.__game && !!window.Legion').catch(() => false)
       }
       if (!ready) throw new Error('the game did not load')
-      // from the title page into this world (one seat is free in it)
-      for (let i = 0; i < 60 && !(await page.eval('__game.ui.title.open').catch(() => false)); i++) await sleep(250)
-      const joined = await page.eval(`(async () => {
-        const G = window.__game
-        G.quality.set('${d.preset}')
-        G.ui.title.stop()
-        return G.ui.joinWorld({ worldId: '${worldId}', invite: '${invite}' })
-      })()`)
-      if (joined !== 'joined') throw new Error(`could not join (${joined})`)
+      await page.eval(`(__game.quality.set('${d.preset}'), 0)`)
+      for (let i = 0; i < 120 && !(await page.eval('__game.ui.playing && !__game.world.local && __game.network.connected').catch(() => false)); i++) await sleep(250)
+      if (!(await page.eval('__game.world.plot >= 0'))) throw new Error('could not join')
       for (let i = 0; i < 120; i++) {
         await sleep(250)
         if (await page.eval('(() => { const G = __game, b = G.control.body; return G.terrain.isReady(b.x, b.z) && b.onGround })()')) break

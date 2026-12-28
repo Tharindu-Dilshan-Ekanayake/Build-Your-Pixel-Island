@@ -4,7 +4,7 @@
  * shares the name's ending (red_glow_lamp, red_paper_lantern...). No three.js here: the mesher (terrain
  * worker) finds the lamps of each chunk with GLOW_Y.
  */
-import { BLOCK_DEFS } from '../../../server/src/sim/blocks.ts'
+import { BLOCK_DEFS, TEXTURE_NAMES } from '../../../server/src/sim/blocks.ts'
 import { BLOCK_LIMIT } from '../../../server/src/sim/content/ids.ts'
 
 /** the glow's height in its cell in 1/16 (0: the block does not glow) */
@@ -60,8 +60,28 @@ const KINDS: [string, number, number, 0 | 1, [number, number, number] | null][] 
   ['pendant_light', 5, 17, 0, null],
   ['light_bar', 14, 14, 0, null],
   ['led_street_light', 13, 20, 0, [226, 238, 255]],
-  ['modern_fireplace', 7, 14, 1, FLAME]
+  ['modern_fireplace', 7, 14, 1, FLAME],
+  ['crystal_chandelier', 8, 20, 0, [255, 244, 222]],
+  ['arc_floor_lamp', 11, 14, 0, [255, 214, 160]],
+  ['neon_heart', 8, 16, 0, [255, 84, 146]],
+  ['neon_palm', 8, 16, 0, [96, 246, 160]],
+  ['neon_bolt', 8, 16, 0, [255, 212, 72]],
+  ['hologram_globe', 9, 13, 0, [112, 240, 226]],
+  ['lava_lamp', 8, 10, 0, [255, 112, 170]]
 ]
+
+/**
+ * Screens, neon tubes, LEDs: a face with one of these textures, on a block that gives light, is drawn at
+ * full light whatever the light round it (the mesher), so a sign shines in a dark room. By tile: a lamp's
+ * steel foot stays in the shade. It costs nothing to draw, and its faces merge better.
+ */
+const LIT = new Set(
+  ('led_panel led_tube pendant_shade concrete_light_strip backlit_onyx lit_window neon_grid_floor galaxy_floor rgb_led_wall hologram_panel neon_tubes aquarium lit_mirror video_wall server_front ring_light laptop_screen ' +
+    'desk_rgb arcade_front dj_top dj_front fireplace_front campfire_fire oven_front gaming_pc holo_globe lava_lamp crystal_drop crystal_wall string_lights neon_heart neon_palm neon_bolt aurora_panel ' +
+    'neon_wave_panel honeycomb_light pool_light water_wall').split(' ')
+)
+/** 1: a texture that is itself a light */
+export const LIT_TILE = Uint8Array.from(TEXTURE_NAMES, n => (LIT.has(n) ? 1 : 0))
 
 for (const d of BLOCK_DEFS) {
   if (!d || d.light <= 0) continue

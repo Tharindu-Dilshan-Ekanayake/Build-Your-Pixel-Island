@@ -14,7 +14,7 @@ import { getBloxityEnv, onBloxityEnvChanged } from './env'
 import { loadEmotes } from './avatar'
 
 /** Game id this game is registered under on bloxity.io (same as the hosting id). */
-export const GAME_SLUG = 'builders-playground'
+export const GAME_SLUG = 'build-your-pixel-island'
 /**
  * Ads, for now OFF (set true to bring them back): no banners on any screen (every screen is declared
  * `show: false` and the game never asks for an ad screen), and the game's own death screen (no ad
@@ -31,7 +31,7 @@ export const ADS_ENABLED = false
  * SDK's matchmaker points at localhost and would only fail (404) and retry for a minute. The built
  * game (deployed to Legion) uses the hosted server.
  */
-export const HOSTING_ID = import.meta.env.DEV ? '' : 'builders-playground'
+export const HOSTING_ID = import.meta.env.DEV ? '' : 'build-your-pixel-island'
 /** where a guest's made-up name is kept (this device) */
 const GUEST_NAME_KEY = 'minebuild.guestName'
 /** this browser's guest secrets (a guest's multiplayer progress): one for each tab open at once */
@@ -212,7 +212,7 @@ class Boxity {
   private settle = () => {}
   /**
    * Settles once the SDK is in (init found it) or known to be missing (giveUp). Joining a room waits for
-   * it: the matchmaker and the player's identity are the SDK's. The menu does not (main.ts: 1.5 s at most).
+   * it: the matchmaker and the player's identity are the SDK's. Nothing else does.
    */
   readonly ready = new Promise<void>(resolve => (this.settle = resolve))
   /** what the game told the platform before the SDK came (a late SDK is told it then) */
@@ -278,18 +278,24 @@ class Boxity {
       }
     }
 
-    // settings: registering a listener also shows the control in the portal menu
+    // settings: registering a listener also shows the control in the portal menu. The values it starts with
+    // (listen and triggerAll say them at once) are the platform's defaults, not a choice: passed on, its
+    // graphics quality put every new player on HIGH (they start on LOW: quality.ts DEFAULT_GRAPHICS). What
+    // the player changes there later comes through
+    let starting = true
     for (const key of SETTING_KEYS) {
       this.unsubs.push(
-        sdk.settings.listen(key, value => this.onSetting.emit({ key, value }))
+        sdk.settings.listen(key, value => {
+          if (!starting) this.onSetting.emit({ key, value })
+        })
       )
     }
-    // every setting applied once now (listen already fires with the current value; this is the SDK's own catch-all)
     try {
       sdk.settings.triggerAll()
     } catch {
       /* an older SDK */
     }
+    starting = false
 
     // player events from the portal
     this.unsubs.push(
@@ -323,7 +329,7 @@ class Boxity {
       })
     )
 
-    // came after the menu was up: what the platform missed meanwhile
+    // came after the page was built: what the platform missed meanwhile
     try {
       if (this.loaded) sdk.game.loadingEnd()
       if (this.room) sdk.game.updateRoom(this.room)
@@ -429,7 +435,7 @@ class Boxity {
   }
 
   /**
-   * Invite friends: Boxity's link to this game carrying a code (`ref`: Build Ground's room code, ui/rooms.ts
+   * Invite friends: Boxity's link to this game carrying the room (`ref`: the room code, ui/rooms.ts
    * linkedRoom). In a room (`inRoom`) it also carries the room, so the friend lands in the same one;
    * elsewhere none. Without the SDK: this page's own address (?join=).
    */

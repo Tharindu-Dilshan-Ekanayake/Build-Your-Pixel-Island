@@ -89,7 +89,9 @@ export const MobType = {
 } as const
 /** bosses: never despawn; their health shows in a bar */
 const BOSSES = new Set<number>([31, 32])
-/** not creatures: carts and boats (a Build Ground keeps these) */
+/** seconds a boat's new rider may still seem far from it (boatTick) */
+const BOARD_GRACE = 3
+/** not creatures: carts and boats (the islands keep these) */
 const THINGS = new Set<number>([MobType.cart, MobType.chest_cart, MobType.funnel_cart, MobType.boat])
 /** what goes after townsfolk (zombie kinds turn them hollow), and what townsfolk run from */
 const HUNTERS = new Set<number>([0, 12, 20, 21, 22, 23, 25])
@@ -257,8 +259,12 @@ export type Mob = {
   wyrm?: { mode: 0 | 1 | 2; t: number; a: number; target: string | null; cx?: number; cy?: number; cz?: number }
   /** One Block: the owner of the island that sent it (a wave's monster, the Wyrm): it does not burn by day */
   isle?: string
-  /** content phase 11: a cart's (or a boat's) motion, its rider (player id) and its container key ("c..." in the chest store) */
-  cart?: { vx: number; vy: number; vz: number; rider: string | null; key?: string }
+  /**
+   * content phase 11: a cart's (or a boat's) motion, its rider (player id) and its container key ("c..." in the chest store);
+   * `own`: the pixel islands' boat of one player (their id; '': they left or have another: it goes once nobody
+   * sits in it), never saved; `since`: when its rider got in
+   */
+  cart?: { vx: number; vy: number; vz: number; rider: string | null; key?: string; own?: string; since?: number }
   /** sheep: its wool colour (index into COLORS; 0 = white) */
   color?: number
   /** the highest point of the current fall (fall damage on landing) */
@@ -317,7 +323,7 @@ const ORB_PULL = 7
  * they are for good (an account; owners of tamed wolves); held: the item in their hand (animals follow
  * their food).
  */
-export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean; ry?: number; key?: string; held?: string; hidden?: boolean; push?: [number, number]; creative?: boolean }
+export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean; ry?: number; key?: string; held?: string; hidden?: boolean; push?: [number, number]; creative?: boolean; plot?: number }
 
 /** what a right-click on a mob did with the held item: use one up, wear it, or nothing */
 export type MobUse = 'take' | 'wear' | 'none' | 'milk' | 'trade' | 'ride' | 'open' | null
@@ -411,7 +417,7 @@ export type SimEvents = {
   /** content phase 10: something to see and hear: fangs (a hexer's, at x y z), drink (a hag), cure / cured, work (found work), convert (risen hollow), horn (a raid comes), victory, peddler */
   onSpell?(kind: string, x: number, y: number, z: number): void
   /** content phase 11: a player got onto a cart, a horse or into a boat (mobId) or off it (null) */
-  onRide?(playerId: string, mobId: number | null): void
+  onRide?(playerId: string, mobId: number | null, mob?: Mob): void
   /** a sheep ate the grass at (x, y, z): the block becomes `to` (dirt under a grass block; air for a tuft) */
   onGraze?(x: number, y: number, z: number, to: number): void
   /** content phase 12: the Void Wyrm fell (the exit gate rises) */
@@ -873,12 +879,7 @@ export class MobSim {
         return 'none'
       }
       if (mob.cart.rider) return null
-      for (const o of this.mobs.values()) {
-        if (o.cart?.rider === player.id) o.cart.rider = null
-        if (o.rider === player.id) o.rider = undefined
-      }
-      mob.cart.rider = player.id
-      this.events.onRide?.(player.id, mob.id)
+      this.board(player.id, mob)
       return 'ride'
     }
     // townsfolk with work (and the peddler) trade; one without shakes its head
@@ -1152,7 +1153,7 @@ export class MobSim {
     return out
   }
 
-  /** a Build Ground's: its carts and boats only (no creatures live there) */
+  /** the pixel islands': their carts and boats only (no creatures live there) */
   thingsJSON() {
     return this.toJSON().filter(s => THINGS.has(s.t))
   }
@@ -1365,7 +1366,8 @@ export class MobSim {
   private despawnFar(players: SimPlayer[]) {
     const limit = this.options.despawnDistance * this.options.despawnDistance
     for (const [id, m] of this.mobs) {
-      if (m.keep || m.raid || BOSSES.has(m.type)) continue
+      // (a player's own boat is not kept in the save, but waits wherever they left it)
+      if (m.keep || m.raid || m.cart || BOSSES.has(m.type)) continue
       let near = false
       for (const p of players) {
         const dx = p.x - m.x
@@ -2613,6 +2615,17 @@ export class MobSim {
     return false
   }
 
+  /** a player gets onto a cart or into a boat nobody is in (off whatever they rode) */
+  board(playerId: string, mob: Mob) {
+    for (const o of this.mobs.values()) {
+      if (o.cart?.rider === playerId) o.cart.rider = null
+      if (o.rider === playerId) o.rider = undefined
+    }
+    mob.cart!.rider = playerId
+    mob.cart!.since = this.time
+    this.events.onRide?.(playerId, mob.id, mob)
+  }
+
   /** the cart, boat or horse a player rides (null: none) */
   ridden(playerId: string) {
     for (const m of this.mobs.values()) if (m.cart?.rider === playerId || m.rider === playerId) return m
@@ -2751,8 +2764,8 @@ export class MobSim {
   // ------------------------------------------------------------ boats (boats.ts)
 
   /** is there a boat within `range` blocks of (x, z), at about height y? */
-  boatNear(x: number, y: number, z: number, range: number) {
-    for (const m of this.mobs.values()) if (m.type === MobType.boat && Math.abs(m.x - x) < range && Math.abs(m.z - z) < range && Math.abs(m.y - y) < 1.2) return true
+  boatNear(x: number, y: number, z: number, range: number, except?: Mob | null) {
+    for (const m of this.mobs.values()) if (m.type === MobType.boat && m !== except && Math.abs(m.x - x) < range && Math.abs(m.z - z) < range && Math.abs(m.y - y) < 1.2) return true
     return false
   }
 
@@ -2762,12 +2775,18 @@ export class MobSim {
     let push: [number, number] | null = null
     if (c.rider) {
       const r = players.find(p => p.id === c.rider)
-      if (r && !r.dead && Math.abs(r.x - mob.x) < 10 && Math.abs(r.z - mob.z) < 10) push = r.push ?? null
+      // (just in: their browser may still say where they stood, a button's way off)
+      if (r && !r.dead && ((Math.abs(r.x - mob.x) < 10 && Math.abs(r.z - mob.z) < 10) || this.time - (c.since ?? -1e9) < BOARD_GRACE)) push = r.push ?? null
       else {
-        // a rider who is gone, dead or suddenly far away (back to the lobby) is out of it
+        // a rider who is gone, dead or suddenly far away (back to their island) is out of it
         this.events.onRide?.(c.rider, null)
         c.rider = null
       }
+    }
+    // (its player is gone, or has another one now)
+    if (c.own === '' && !c.rider) {
+      this.mobs.delete(mob.id)
+      return
     }
     for (const p of players) if (p.id !== c.rider && !p.dead && Math.abs(p.y - EYE_HEIGHT - mob.y) < 1.2) this.shoveBoat(mob, p.x, p.z, 0.9, 7 * dt)
     for (const o of this.mobs.values()) if (o !== mob && o.type === MobType.boat && Math.abs(o.y - mob.y) < 0.8) this.shoveBoat(mob, o.x, o.z, 1.5, 12 * dt)

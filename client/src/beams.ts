@@ -58,21 +58,27 @@ export default class Beams {
     }
   }
 
+  private scanX = 0
+  private scanZ = 0
+  /** one edit of the chunk at scanX, scanZ (forEach: no pair made for each of a full island's thousands of blocks) */
+  private look = (id: number, i: number) => {
+    if (id < B.star_beacon || id >= B.star_beacon + 12 || !(id & 1)) return
+    const x = this.scanX + (i & 15)
+    const z = this.scanZ + ((i >> 4) & 15)
+    const y = i >> 8
+    // the edit list keeps what was set; the block may have changed since
+    if (this.terrain.getBlock(x, y, z) === id) this.found.push([x, y, z, (id - B.star_beacon) >> 1])
+  }
+
   /** the lit beacons among the world's edits, nearest first (within 96 blocks) */
   private scan(camX: number, camZ: number) {
     this.found.length = 0
     for (const [key, list] of this.terrain.world.chunkEdits) {
       const [cx, cz] = chunkOf(key)
       if (Math.abs(cx * 16 + 8 - camX) > 104 || Math.abs(cz * 16 + 8 - camZ) > 104) continue
-      for (const [i, id] of list) {
-        if (id < B.star_beacon || id >= B.star_beacon + 12 || !(id & 1)) continue
-        const x = cx * 16 + (i & 15)
-        const z = cz * 16 + ((i >> 4) & 15)
-        const y = i >> 8
-        // the edit list keeps what was set; the block may have changed since
-        if (this.terrain.getBlock(x, y, z) !== id) continue
-        this.found.push([x, y, z, (id - B.star_beacon) >> 1])
-      }
+      this.scanX = cx * 16
+      this.scanZ = cz * 16
+      list.forEach(this.look)
     }
     this.found.sort((a, b) => Math.hypot(a[0] - camX, a[2] - camZ) - Math.hypot(b[0] - camX, b[2] - camZ))
   }

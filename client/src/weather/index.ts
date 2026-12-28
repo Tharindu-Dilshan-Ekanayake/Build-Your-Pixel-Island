@@ -15,8 +15,8 @@
 import * as THREE from 'three'
 import { weatherAt, precipAt, strikeBetween, strikeRoll, type Weather as WeatherNow, type Precip } from '../../../server/src/sim/weather.ts'
 import { HEIGHT } from '../../../server/src/sim/constants.ts'
-import { isGroundGen } from '../../../server/src/sim/gens.ts'
-import { GROUND_LOOK_SEED } from '../../../server/src/sim/ground.ts'
+import { isIslesGen } from '../../../server/src/sim/gens.ts'
+import { ISLES_LOOK_SEED } from '../../../server/src/sim/plots.ts'
 import { quality, type Quality } from '../bloxity/quality'
 import type { EventWeather } from '../../../server/src/sim/knobs.ts'
 
@@ -314,8 +314,8 @@ export default class Weather {
     } else weatherAt(world.seed, time, now)
     if ((this.precipTimer -= dt) <= 0) {
       this.precipTimer = 0.5
-      // (Build Ground: rain or snow by its one climate, the one its grass is coloured by: voxel/worker.ts)
-      this.precip = this.force?.precip ?? precipAt(isGroundGen(world.genVersion) ? GROUND_LOOK_SEED : world.seed, cam.x, cam.y, cam.z, world.genVersion)
+      // (the pixel islands: rain by their one climate, the one their grass is coloured by: voxel/worker.ts)
+      this.precip = this.force?.precip ?? precipAt(isIslesGen(world.genVersion) ? ISLES_LOOK_SEED : world.seed, cam.x, cam.y, cam.z, world.genVersion)
     }
     // an event's rain: rain everywhere it can (snow on snowy ground), never a storm of its own
     const ev = this.force ? 'none' : this.event

@@ -542,6 +542,8 @@ export class RemoteAvatar {
   private mergedFrom: Part[] = []
   private mergeKey = ''
   private mergeAt = 0
+  /** the rig was shown or its parts merged again just now: it has to be placed (remotePlayers: rests) */
+  fresh = false
 
   // ---- animation (walk, swing, sneak, look, items in the hands)
   /** each posed bone's parent turn at rest (model space), and its inverse */
@@ -573,6 +575,8 @@ export class RemoteAvatar {
   measureTop(now: number) {
     if (!this.model || now - this.topAt < 1000) return this.headTop
     this.topAt = now
+    // (just come into view: its parts are still where they were last seen)
+    this.root.updateWorldMatrix(true, true)
     _top.setFromObject(this.holder)
     if (_top.isEmpty() || !Number.isFinite(_top.max.y)) return this.headTop
     const feet = this.root.getWorldPosition(_p).y
@@ -1030,6 +1034,8 @@ export class RemoteAvatar {
     const spine1X = baseBindPos.get('Spine1')?.x ?? 0
     const self = this
     skel.update = function () {
+      // (nothing of it moved since the last frame: the bones on the GPU are right as they are)
+      if (self.root.userData.rests) return
       orig()
       if (!self.manual) return
       const p = self.props
@@ -1079,13 +1085,20 @@ export class RemoteAvatar {
 
   // ------------------------------------------------------------ per frame
 
-  /** Called every frame by RemotePlayers. `moving` stops a running emote. */
-  update(now: number, moving: boolean) {
+  /**
+   * Called every frame by RemotePlayers. `moving` stops a running emote. `posed`: drawn and posed this
+   * frame (animate and followAccessories come after); not, and its bones are left as they are.
+   */
+  update(now: number, moving: boolean, posed: boolean) {
     if (!this.model) return
     if (now - this.mergeAt > 500 && now !== mergedAt) {
       this.mergeAt = now
-      if (this.remerge()) mergedAt = now
-    } else if (!this.holder.visible && now !== this.mergeAt) this.holder.visible = true
+      if (this.remerge()) {
+        mergedAt = now
+        this.fresh = true
+      }
+    } else if (!this.holder.visible && now !== this.mergeAt) this.holder.visible = this.fresh = true
+    if (!posed) return
     if (this.emote) {
       if (moving && this.emote.clip) {
         this.emote.stop()
@@ -1094,32 +1107,34 @@ export class RemoteAvatar {
       this.emote.update(now)
     }
     if (this.manual && !this.character) this.applyProportions()
-    if (this.manual) this.followAccessories()
   }
 
   private applyProportions() {
-    const p = this.props
-    const h = p.height ?? 1
-    const al = p.armLength ?? 1
-    const hs = p.headScale ?? 1
-    const nh = p.neckHeight ?? 1
+    const h = this.props.height ?? 1
     if (this.model) this.model.scale.set(1, h, 1)
-    for (const [name, bone] of this.bones) {
-      const d = this.boneRest.get(name)
-      if (!d) continue
-      bone.position.copy(d.p)
-      bone.scale.copy(d.s)
-      if (name.startsWith('Arm')) bone.scale.y = d.s.y * al
-      if (name === 'Neck_Offset') {
-        bone.position.y += (h - hs) * d.p.y
-        bone.position.y += this.neckOffsetBindY * (nh - 1) * 0.8
-      }
-      if (name === 'Neck1') bone.scale.set(d.s.x * hs, (d.s.y * hs) / h, d.s.z * hs)
-    }
+    this.bones.forEach(this.applyBone)
     if (this.back) this.back.scale.x = h
   }
+  /** (forEach with one function kept: every frame for every player in view, so nothing is made here) */
+  private applyBone = (bone: THREE.Object3D, name: string) => {
+    const d = this.boneRest.get(name)
+    if (!d) return
+    const p = this.props
+    bone.position.copy(d.p)
+    bone.scale.copy(d.s)
+    if (name.startsWith('Arm')) bone.scale.y = d.s.y * (p.armLength ?? 1)
+    if (name !== 'Neck_Offset' && name !== 'Neck1') return
+    const h = p.height ?? 1
+    const hs = p.headScale ?? 1
+    if (name === 'Neck_Offset') {
+      bone.position.y += (h - hs) * d.p.y
+      bone.position.y += this.neckOffsetBindY * ((p.neckHeight ?? 1) - 1) * 0.8
+    } else bone.scale.set(d.s.x * hs, (d.s.y * hs) / h, d.s.z * hs)
+  }
 
-  private followAccessories() {
+  /** what is worn on hands and feet, to where the bones are now (after animate) */
+  followAccessories() {
+    if (!this.model || !this.manual) return
     const p = this.props
     const sw = p.shoulderWidth ?? 1
     const tsx = p.torsoScaleX ?? 1

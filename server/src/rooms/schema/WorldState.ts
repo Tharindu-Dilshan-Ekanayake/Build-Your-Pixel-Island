@@ -33,7 +33,9 @@ export const PlayerState = schema(
     // the server checks the real actions (hits, eating, blocking) on their own messages
     act: t.uint8(),
     // counts the player's arm swings (a hit, a placed block, a use): others swing once per step
-    swing: t.uint8()
+    swing: t.uint8(),
+    // which of the room's islands is theirs (sim/plots.ts PLOTS; -1: none)
+    plot: t.int8()
   },
   'PlayerState'
 )

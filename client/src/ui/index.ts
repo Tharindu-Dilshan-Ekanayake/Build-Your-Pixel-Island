@@ -26,17 +26,16 @@ import { isMobile, onTouchMode } from '../utils'
 import * as THREE from 'three'
 import Network, { CLOSE_AFK, CLOSE_REPLACED, JoinGivenUp, WorldBusyError, isBadInvite, isWorldFull, isWorldInactive, isWorldMissing, isWorldPrivate, type Welcome, type WorldTarget } from '../network'
 import { ApiError, quickPlay, takeQuickPlay, type QuickPick } from '../network/api'
-import GroundBar from './ground'
+import IsleBar, { type IsleKey } from './isleBar'
 import { linkedRoom, openedForRoom } from './rooms'
-import Title from './title'
 import type { SoloGame } from '../solo'
-import type { InvitePanel } from './friends'
+import type { InvitePanel, VisitPanel } from './friends'
 import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { GAME_SLUG, boxity, type SettingKey } from '../bloxity'
 import { DEFAULT_GRAPHICS, quality, qualityFromSetting } from '../bloxity/quality'
-import { GROUND_GATE, GROUND_LOOK_SEED, LAYOUT_SPAN, LAYOUT_VIEW_CHUNKS, LOBBY_SPAWN, STARTER_HOTBAR, inGround } from '../../../server/src/sim/ground.ts'
-import { GEN_VALLEY, isGroundGen } from '../../../server/src/sim/gens.ts'
+import { ANY_PLOT, EVENT_SPAWN, ISLES_LOOK_SEED, LAYOUT_SPAN, LAYOUT_VIEW_CHUNKS, NO_PLOT, PLOTS, PLOT_TURN, ROOM_SEATS, STARTER_HOTBAR, mayBuild, plotAt, plotSpawn, plotYaw, turnPoint, type VisitRow } from '../../../server/src/sim/plots.ts'
+import { GEN_ISLES, isIslesGen } from '../../../server/src/sim/gens.ts'
 import { bootDone, bootStep } from '../boot'
 import { setLayoutWall } from '../control/physics'
 import type { InvOp } from '../inventory'
@@ -58,6 +57,9 @@ const hasFlown = () => {
     return false
   }
 }
+/** on the way to another island at most this long (ms): then there anyway, its land coming in behind the loading screen */
+const GO_MS = 4000
+const ON_WAY = 'On the way...'
 const markFlown = () => {
   try {
     localStorage.setItem(FLOWN_KEY, '1')
@@ -81,20 +83,26 @@ export default class UI {
     control.inventory.onChange(() => this.hud.setArmor(armorTotals(control.inventory.equip).points))
     this.inventoryScreen = new InventoryScreen(control.inventory, ops)
     // the screen over the land being made when a world opens (no standing in an empty sky), and over a
-    // long jump (respawn, gate, island) to land not drawn yet
+    // long jump (a respawn, another island) to land not drawn yet
     this.enterScreen = new EnterScreen(terrain, control)
     this.enterScreen.onDone = () => {
       // (the loading is over: quality's grace starts again)
       quality.playStarted()
       for (const f of this.onceIn.splice(0)) f()
+      this.onIn?.()
     }
     control.onFar = (x, z) => this.playing && this.enterScreen.showIfNeeded(x, z)
-    // Build Ground: the Build Ground / Lobby button (H too); a block off the ground says where to build
-    this.groundBar = new GroundBar(
+    // the My Island / Event Island button (H too); a block off one's own island says whose it is
+    this.isleBar = new IsleBar(
       () => this.goAcross(),
-      () => void this.openInvite()
+      () => void this.openVisit(),
+      () => this.goBoating(),
+      () => void this.openInvite(),
+      a => this.keyOf(a)
     )
-    control.onRefused = () => this.offGround()
+    control.onRefused = () => this.notMine()
+    // back in a room after a drop: the player's island may be in another place there
+    network.onWelcomeBack = w => this.playing && !this.world.local && this.world.isles && this.plotMoved(w.plot ?? NO_PLOT)
     installTooltips()
     this.backpackScreen = new ContainerScreen(control.inventory, ops, {
       title: 'Backpack',
@@ -140,7 +148,7 @@ export default class UI {
     this.burnEl.className = 'burn-overlay hidden'
     document.body.appendChild(this.burnEl)
     this.joystick = new Joystick(control, (renderer?.domElement ?? document.querySelector('canvas')) as HTMLCanvasElement)
-    // waypoints (B): labels in the world (Build Ground has no map)
+    // waypoints (B): labels in the world (the islands have no map)
     this.waypoints = new Waypoints()
     this.labels = new WaypointLabels(control.camera, this.waypoints)
     document.body.classList.toggle('mobile', isMobile)
@@ -178,7 +186,7 @@ export default class UI {
     this.hotbar.setVisible(false)
     this.refreshRoomButtons()
 
-    // the boot screen is up until the title page shows, or the room a link opened the game for
+    // the boot screen is up until the player is in
     boxity.screen('lobby')
 
     // the pause menu's Resume
@@ -188,28 +196,11 @@ export default class UI {
       else control.control.lock()
     })
 
-    // Build Ground is the game's one kind of map (the user, 2026-12-16; style.css body.ground-game), played
-    // three ways (2026-12-24): alone on this device, in a private room, or on a map open to everyone. The
-    // title page (ui/title) chooses; the pause menu leads back to it
+    // the islands are the game's one kind of map (style.css body.ground-game). There is no title page (the
+    // user, 2026-12-28: "load straight into the server"): the game opens in a room, on the player's own island
     document.body.classList.add('ground-game')
     this.inviteBtn?.addEventListener('click', () => void this.openInvite())
-    this.exitBtn?.addEventListener('click', () => void this.exitToTitle())
-    this.title = new Title({
-      single: (id, name) => void this.playSolo(id, name),
-      join: (worldId, invite) => {
-        if (navigator.onLine) this.grabMouse()
-        void this.enter(() => this.joinWorld({ worldId, invite }))
-      },
-      create: (name, isPrivate) => void this.enter(() => this.joinWorld({ create: true, private: isPrivate, mode: 'plots', publicName: name }, { invite: isPrivate })),
-      quick: () => {
-        if (navigator.onLine) this.grabMouse()
-        void this.enter(() => this.joinPublic())
-      },
-      options: () => this.optionsScreen.open()
-    })
-    // (how many play now shows on the title page: main.ts)
-    const count = document.querySelector('#online-count')
-    if (count) this.title.el.append(count)
+    this.exitBtn?.addEventListener('click', () => void this.exitSolo())
 
     // a world open on another server: keep retrying, the player can retry now or give up
     this.busyEl.className = 'busy-panel world-busy hidden'
@@ -227,19 +218,20 @@ export default class UI {
     this.busyEl.querySelector('.busy-retry')!.addEventListener('click', () => this.busyTarget && void this.joinWorld(this.busyTarget, { fromPanel: true }))
     this.busyEl.querySelector('.busy-cancel')!.addEventListener('click', () => {
       this.leaveRoom()
-      this.showTitle('That map is still busy on another server. Try it again in a minute.')
+      this.playPublic('That map is still busy on another server.')
     })
 
-    // the title page; or, opened by a friend's invite link (its room code) or Boxity's Join button (?roomId=),
-    // straight into that room: the lobby made here first, walked in while the room is joined (openLocalLobby)
+    // straight into a room with a free island; or, opened by a friend's invite link (its room code) or Boxity's
+    // Join button (?roomId=), into that room. The islands are made here first, while the room is joined
+    // (openLocalIsles)
     setTimeout(() => {
-      if (!openedForRoom()) return this.showTitle()
+      if (!openedForRoom()) return this.playPublic()
       const linked = linkedRoom()
       void this.enter(() => this.joinWorld(linked ?? {}))
     }, 0)
 
-    // the connection dropped: back in the local lobby, walked while the room is joined again (the pill counts
-    // down to each try); sent away (idle, another tab): the title page says why
+    // the connection dropped: on the bare islands made here while the room is joined again (the pill counts
+    // down to each try); sent away (idle, another tab): a panel says why, with a button back in
     network.onDisconnect = code => {
       !isMobile && control.control.unlock()
       this.leaveRoom()
@@ -248,9 +240,9 @@ export default class UI {
           code === CLOSE_AFK
             ? `You were idle${network.afkMinutes >= 1 ? ` for ${network.afkMinutes} minute${network.afkMinutes === 1 ? '' : 's'}` : ''}, so you left the map to free your place.`
             : 'You joined this map from another tab or device.'
-        this.showTitle(why)
+        this.showAway(why)
       } else {
-        this.openLocalLobby()
+        this.openLocalIsles()
         this.fail('The connection to the map was lost.', true)
         this.localFailed('Connection lost')
       }
@@ -368,7 +360,6 @@ export default class UI {
     // ---- survival: death and respawn
     control.survival.onDeath = () => this.onDie()
     this.hud.onRespawn = () => this.onRespawn()
-    this.hud.onTitle = () => void this.exitToTitle()
 
     // ---- farming: hoe and bone meal
     control.onUse = (x, y, z) => world.useOn(x, y, z)
@@ -483,7 +474,12 @@ export default class UI {
         const b = control.body
         this.waypoints.add('', b.x, b.y, b.z)
       }
-      if (acts.includes('isleHome') && inWorld && this.world.ground && !this.anyScreenOpen()) this.goAcross()
+      if (acts.includes('isleHome') && inWorld && this.world.isles && !this.anyScreenOpen()) this.goAcross()
+      if (acts.includes('visit') && this.world.isles) {
+        if (this.visitPanel?.isOpen) this.visitPanel.hide()
+        else if (inWorld && !this.anyScreenOpen()) void this.openVisit()
+      }
+      if (acts.includes('boat') && inWorld && this.world.isles && !this.anyScreenOpen()) this.goBoating()
       if (e.key === 'Escape') this.closeScreens()
       if (acts.includes('fullscreen') && this.playing) this.setFullscreen(!this.isFullscreen())
     })
@@ -557,56 +553,155 @@ export default class UI {
   play = document.querySelector('#play')
   setting = document.querySelector('#setting')
   private inviteBtn = document.querySelector<HTMLButtonElement>('#invite-friends')
-  private exitBtn = document.querySelector<HTMLButtonElement>('#exit-title')
-  /** the title page: Single Player, Private Room, Multiplayer (ui/title) */
-  title: Title
+  private exitBtn = document.querySelector<HTMLButtonElement>('#exit-solo')
   /** the map played now, over the pause menu's buttons */
   private roomEl = document.querySelector<HTMLElement>('#menu-room')
   private roomName = ''
-  /** Build Ground: through the gate onto the ground, or from the ground back to the lobby (the bar's button, H) */
+  /** from the player's own island to the event island in the middle, or from anywhere else home (the bar's button, H) */
   goAcross() {
-    if (!this.playing || !this.world.ground) return
-    // the local lobby: the ground's builds are not in yet
+    if (!this.playing || !this.world.isles) return
+    // (the room is not in yet: there is no island of one's own)
     if (this.world.local) {
-      this.toast('Joining the map: the Build Ground opens in a moment', 2500)
+      this.toast('Joining the map: your island opens in a moment', 2500)
       return
     }
     const b = this.control.body
-    const spot = inGround(Math.floor(b.x), Math.floor(b.z)) ? LOBBY_SPAWN : GROUND_GATE
-    // (onto free cells there once its land is in: someone may have built over the spot), looking north:
-    // into the ground, or at the gate from the lobby
-    this.control.jumpTo(spot.x, spot.y, spot.z)
-    this.control.face(0)
-    this.control.audio.playEffect('blink')
+    const away = mayBuild(this.world.plot, Math.floor(b.x), Math.floor(b.z))
+    const spot = away ? EVENT_SPAWN : plotSpawn(this.homeSlot)
+    // (onto free cells there once its land is in: something may be built over the spot), looking over the
+    // island from its gate, or north at what is on the event island
+    this.goTo(spot.x, spot.y, spot.z, away ? 0 : plotYaw(this.homeSlot), '')
   }
-  /** Build Ground: the bar at the top left (Build Ground / Lobby, Invite) */
-  groundBar: GroundBar
+
+  /**
+   * To another island, smoothly (the user, 2026-12-28): when its land is not drawn yet (a short view
+   * distance), it is made while the player still stands here, and they step onto it once it is there. No
+   * loading screen, unless it takes longer than GO_MS. `say`: a hint on arrival.
+   */
+  private goTo(x: number, y: number, z: number, yaw: number, say: string) {
+    const g = this.going
+    g.x = x
+    g.y = y
+    g.z = z
+    g.yaw = yaw
+    g.say = say
+    g.since = performance.now()
+    g.on = true
+    this.control.audio.playEffect('blink')
+    if (this.enterScreen.landIn(x, z)) this.arrive()
+    else {
+      this.enterScreen.prepare(x, z)
+      this.toast(ON_WAY, GO_MS)
+    }
+  }
+  /** just before the first frame on the other island (main.ts: its triangles looked at now, not half a second on) */
+  onArrive: (() => void) | null = null
+  private going = { on: false, x: 0, y: 0, z: 0, yaw: 0, say: '', since: 0 }
+  private goTimer = 0
+  /** every few frames while on the way: there as soon as the land is in */
+  private checkGoing() {
+    if (++this.goTimer < 4) return
+    this.goTimer = 0
+    const g = this.going
+    if (this.world.local || this.hud.deathOpen) this.stopGoing()
+    else if (performance.now() - g.since > GO_MS || this.enterScreen.landIn(g.x, g.z)) this.arrive()
+  }
+  private arrive() {
+    const g = this.going
+    this.control.jumpTo(g.x, g.y, g.z)
+    this.control.face(g.yaw)
+    this.stopGoing()
+    this.onArrive?.()
+    if (g.say) this.toast(g.say, 4000)
+    else if (this.toastText === ON_WAY) this.toast(ON_WAY, 0)
+  }
+  private stopGoing() {
+    this.going.on = false
+    this.terrain.prepare(null)
+  }
+  /** the bar at the top middle (My Island / Event Island, Invite) */
+  isleBar: IsleBar
+  /** the island "My Island" goes to: the player's own; single player, where all are: the one last stood on */
+  private homeSlot = 0
   /** when the player was last told where to build (once in a while, not on every frame of a press) */
   private refusedAt = 0
 
-  /** the Build Ground / Lobby key's name for a hint ('' on a phone: the button is tapped) */
+  /** the My Island / Event Island key's name for a hint ('' on a phone: the button is tapped) */
   private acrossKey() {
-    const code = isMobile ? '' : keybinds.get('isleHome')
+    return this.keyOf('isleHome')
+  }
+  /** the key for what a button of the bar does ('' on a phone) */
+  private keyOf(a: IsleKey) {
+    const code = isMobile ? '' : keybinds.get(a)
     return code ? keyName(code) : ''
   }
 
-  /** Build Ground: a block off the ground was mined, placed or used: say where building is */
-  private offGround() {
+  /** the Boat button (R): into a boat close by or the player's own; in one: out of it */
+  private goBoating() {
+    if (!this.playing || !this.world.isles) return
+    if (this.world.local) {
+      this.toast('Joining the map: boats are ready in a moment', 2500)
+      return
+    }
+    if (!this.world.boating) this.control.audio.playEffect('blink')
+    this.world.callBoat()
+  }
+
+  /** a block off the player's own island was mined, placed or used: say whose it is, and where building is */
+  private notMine() {
     const now = performance.now()
-    if (now - this.refusedAt < 3000 || !this.world.ground) return
+    if (now - this.refusedAt < 3000 || !this.world.isles) return
     this.refusedAt = now
     if (this.world.local) {
       this.toast('Joining the map: building starts in a moment', 2500)
       return
     }
+    const t = this.control.target
+    const b = this.control.body
+    if (t.valid && this.world.mayEdit(t.x, t.z) && this.world.onShore(t.x, t.y, t.z)) {
+      this.toast('The shore keeps the sea out, so it cannot be broken. You can build on top of it!', 3500)
+      return
+    }
+    const owner = t.valid ? this.world.ownerAt(t.x, t.z) : this.world.ownerAt(Math.floor(b.x), Math.floor(b.z))
     const key = this.acrossKey()
-    this.toast(`Build on the Build Ground, past the gate! ${key ? `Press ${key}` : 'Tap Build Ground'} to go there`, 3000)
+    const home = key ? `Press ${key} for your island` : 'Tap My Island to build on yours'
+    this.toast(owner === 'event' ? `This is the event island. ${home}` : owner ? `This is ${owner}'s island: only they can build here. ${home}` : `You can build on your own island. ${home}`, 3500)
   }
 
-  /** Build Ground: as the player comes in, where the room builds */
-  private groundHint() {
+  /** as the player comes in: this island is theirs */
+  private isleHint() {
     const key = this.acrossKey()
-    setTimeout(() => this.playing && this.toast(`Through the gate is the Build Ground: build anything there, together! ${key ? `Press ${key}` : 'Tap Build Ground'} to go`, 6000), 900)
+    const yours = () => this.playing && this.toast(`This island is yours: only you can build here! ${key ? `Press ${key}` : 'Tap Event Island'} for the New Year event`, 7000)
+    const hint = () => {
+      if (!this.playing) return
+      if (isMobile || document.pointerLockElement) return void yours()
+      // (a computer: the game opened by itself, and the browser gives it the mouse only at a click)
+      this.toast('Click to look around and build', 30_000)
+      document.addEventListener('pointerlockchange', yours, { once: true })
+    }
+    // (first, why this is not the room they were after)
+    const why = this.elsewhere
+    this.elsewhere = ''
+    if (why) setTimeout(() => this.playing && this.toast(why, 5000), 900)
+    setTimeout(hint, why ? 6200 : 900)
+  }
+
+  /** back in a room: the player's island in its place there; its builds moved and turned with it, so does the player standing on it */
+  private plotMoved(slot: number) {
+    const was = this.world.plot
+    this.world.plot = slot
+    if (slot === was || slot < 0) return
+    this.homeSlot = slot
+    this.control.voidSpot = this.spawn = plotSpawn(slot)
+    const b = this.control.body
+    if (was >= 0 && !mayBuild(was, Math.floor(b.x), Math.floor(b.z))) return
+    if (was < 0) this.control.jumpTo(this.spawn.x, this.spawn.y, this.spawn.z)
+    else {
+      const turns = (PLOT_TURN[slot] - PLOT_TURN[was]) & 3
+      const [dx, dz] = turnPoint(b.x - PLOTS[was][0], b.z - PLOTS[was][1], 0, turns)
+      this.control.jumpTo(PLOTS[slot][0] + dx, b.y, PLOTS[slot][1] + dz)
+      this.control.turn((-turns * Math.PI) / 2)
+    }
   }
 
   // player badge (Boxity identity)
@@ -651,15 +746,14 @@ export default class UI {
   // ------------------------------------------------------------ worlds
 
   /**
-   * The render distance. A Build Ground room: the whole layout from anywhere on it, nothing to choose
-   * ("not a big map: the players should see all the ground", 2026-12-16); only the layout's chunks are
-   * ever loaded (voxel/index.ts), far ones with simpler meshes (the preset's lodChunks), and the triangle
+   * The render distance. The islands: all of them from anywhere, nothing to choose; only the islands' own
+   * chunks are ever loaded (voxel/index.ts), far ones with simpler meshes (the preset's lodChunks), and the triangle
    * guard (main.ts) still pulls the view in while a view is heavy. LOW's short view (a slow phone at its
    * lowest resolution) wins. Elsewhere: the Options' distance for the graphics level in use.
    */
   private applyDistance() {
     const p = quality.get()
-    if (this.world.ground) {
+    if (this.world.isles) {
       this.terrain.setRadius(p.short ? p.renderDistance : LAYOUT_VIEW_CHUNKS)
       return
     }
@@ -670,6 +764,8 @@ export default class UI {
 
   /** the screen over the land being made (entering a world, a long jump) */
   enterScreen: EnterScreen
+  /** that screen has just begun to fade (main.ts: the sound system) */
+  onIn?: () => void
   /** what is said to the player once that screen is away (it would cover it) */
   private onceIn: (() => void)[] = []
   private whenIn(f: () => void) {
@@ -679,7 +775,7 @@ export default class UI {
 
   /**
    * put the player into the loaded world (terrain already started); title: the world's name for the
-   * entering screen. soft: from the title page or as the game starts (its shaders: main.ts, a program a task)
+   * entering screen. soft: as the game starts (its shaders: main.ts, a program a task)
    */
   private enterWorld(pos: Spawn, spawn: Spawn, title: string, soft = false) {
     // the land round the player is made and drawn behind the entering screen (up already when the world
@@ -690,15 +786,15 @@ export default class UI {
     // while the main thread builds the rest below (1.4 s on a slow phone that the worker used to sit out)
     this.control.respawn(pos.x, pos.y, pos.z)
     this.terrain.update()
-    // the shaders (usually compiled while the room was joined already; from the title: a program a task
+    // the shaders (usually compiled while the room was joined already; soft: a program a task
     // under the entering screen, which waits for them: main.ts), then the creature models not built yet,
     // a slice at a time between the arriving chunks (not when each first walks into view)
     if (!soft) this.warmShaders?.()
     if (soft) setTimeout(() => this.inventoryScreen.warm(), 0)
     else this.inventoryScreen.warm()
-    // (Build Ground: no creatures ever come, sim/session.ts; a model wanted all the same is built when first
-    // seen. Asked of the world's kind, not world.ground: that one waits for the room)
-    if (!isGroundGen(this.terrain.genVersion)) this.world.renderer.buildAllSoon()
+    // (the islands: no creatures ever come, sim/session.ts; a model wanted all the same is built when first
+    // seen. Asked of the world's kind, not world.isles: that one waits for the room)
+    if (!isIslesGen(this.terrain.genVersion)) this.world.renderer.buildAllSoon()
     this.control.active = true
     this.control.paused = false
     this.enterScreen.start()
@@ -708,10 +804,9 @@ export default class UI {
   /**
    * Join a room (matchmaker only: joinOrCreate with its worldId). A room busy on another server shows
    * the busy panel, which keeps retrying. fromPanel: a retry of the busy panel (one try each; the panel
-   * is the retry loop). quick: Quick Play's pick (full: it picks again). invite: a private room just made
-   * (its code to send friends opens as it is in).
+   * is the retry loop). quick: Quick Play's pick (full: it picks again).
    */
-  async joinWorld(target: WorldTarget, opts: { fromPanel?: boolean; quick?: boolean; invite?: boolean } = {}): Promise<WayEnd> {
+  async joinWorld(target: WorldTarget, opts: { fromPanel?: boolean; quick?: boolean } = {}): Promise<WayEnd> {
     const fromPanel = !!opts.fromPanel
     if (this.joining || (this.playing && !this.world.local)) return 'failed'
     this.joining = true
@@ -724,18 +819,22 @@ export default class UI {
       // saved progress: position and stats from the server, inventory arrives as 'inv_state'
       const w = snap.welcome
       this.waypoints.set(w?.waypoints ?? [])
-      // (the server always says; the lobby's middle otherwise)
-      const spawn = w?.spawn ?? { ...LOBBY_SPAWN }
-      const name = w?.publicName || w?.world || 'Build Ground'
-      // the local lobby: the room's takes its place where the player stands (the land stays, the room's
-      // builds come in: voxel goRemote; the server puts everyone in the lobby, and takes the player's
-      // place from their next move). A flat ground's room (an older map with builds) is entered afresh
+      // (the server always says; the event island otherwise)
+      const plot = w?.plot ?? NO_PLOT
+      const spawn = w?.spawn ?? (plot >= 0 ? plotSpawn(plot) : { ...EVENT_SPAWN })
+      const name = w?.publicName || w?.world || 'Pixel Island'
+      // the islands made here meanwhile become the room's (the land stays, everyone's builds come in:
+      // voxel goRemote), and the player goes from the event island to their own
       const inPlace = this.world.local && snap.gen === this.terrain.genVersion
       this.world.local = false
-      this.groundBar.setStatus('')
+      this.isleBar.setStatus('')
       if (inPlace) {
         this.terrain.goRemote(snap.seed)
+        this.world.plot = plot
         this.spawn = spawn
+        const at = w?.pos ?? spawn
+        this.control.jumpTo(at.x, at.y, at.z)
+        this.control.face(plotYaw(plot))
         this.connectTries = 0
         // (the room's builds and players coming in are not a slow device: quality's grace starts again)
         quality.playStarted()
@@ -744,18 +843,19 @@ export default class UI {
       } else {
         this.world.stop()
         this.terrain.newWorld(snap.seed, [], true, snap.gen)
+        this.world.plot = plot
         this.enterWorld(w?.pos ?? spawn, spawn, name)
-        // Build Ground: everyone comes into the lobby looking at the gate (north)
-        if (this.world.ground) this.control.face(0)
+        // everyone comes in by their gate, looking over their island
+        if (this.world.isles) this.control.face(plotYaw(plot))
       }
       this.settle(w, snap.mode === 'creative')
-      if (this.world.ground) this.whenIn(() => this.groundHint())
+      if (this.world.isles) this.whenIn(() => this.isleHint())
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
-      // a private room: its code for the Invite button (the server tells its maker and the friends who came
-      // in with it)
+      // the room's code, for Invite (a private one's whole code: the server tells its maker and the friends who
+      // came in with it)
       const code = w?.invite || (w?.world && target.invite ? `${w.world}-${target.invite}` : '')
-      this.roomCode = w?.private ? code : ''
-      this.groundBar.setInvite(this.roomCode)
+      this.roomCode = w?.private ? code : (w?.world ?? '')
+      this.isleBar.setInvite(w?.private ? code : '')
       this.roomName = w?.private ? `${name} - private room` : `${name} - open to everyone`
       this.refreshRoomButtons()
       // the connection lost later: back into this same map (never another new one)
@@ -763,16 +863,9 @@ export default class UI {
         const back: WorldTarget = { worldId: w.world, ...(code.includes('-') ? { invite: code.split('-')[1] } : {}) }
         this.localWay = () => this.joinWorld(back)
       }
-      if (opts.invite && this.roomCode) {
-        // (the mouse is the game's already: no panel over it, the code in a line)
-        this.whenIn(() => {
-          if (document.pointerLockElement) this.toast(`Your room's code is ${this.roomCode}: send it to your friends`, 8000)
-          else void this.openInvite()
-        })
-      }
       return 'joined'
     } catch (e) {
-      // the player went back to the title meanwhile: nothing to say
+      // the player went elsewhere meanwhile: nothing to say
       if (e instanceof JoinGivenUp || run !== this.wayRun) return 'failed'
       if (e instanceof WorldBusyError) {
         // still busy: (re)start the panel's countdown, unless the player gave up meanwhile
@@ -785,7 +878,7 @@ export default class UI {
       console.error('[multiplayer] could not connect', e)
       if (isWorldMissing(e)) this.fail('There is no map with that code.', false)
       else if (isBadInvite(e)) this.fail('That code is not right. Check it with your friend.', false)
-      else if (isWorldFull(e)) this.fail('That map is full right now (8 players).', false)
+      else if (isWorldFull(e)) this.fail(`That map is full right now (${ROOM_SEATS} players).`, false)
       else if (isWorldPrivate(e)) this.fail('That map is private: you need its full code, like W05-7KQ.', false)
       else if (isWorldInactive(e)) this.fail('Nobody has played that map for a while, so only its builders can open it.', false)
       else this.fail('Could not reach the server.', true)
@@ -799,11 +892,13 @@ export default class UI {
 
   /** what every map played has in common, once it is in */
   private settle(w: Welcome | null, creative: boolean) {
-    // the layout's edge is a wall, and a fall out of the world (dug through the bottom) lands back in the lobby
-    setLayoutWall(this.world.ground)
-    this.control.voidSpot = this.world.ground ? LOBBY_SPAWN : null
+    // the layout's edge is a wall, and a fall out of the world (dug through the bottom) lands back by one's own dock
+    const isles = this.world.isles
+    this.homeSlot = Math.max(0, this.world.plot)
+    setLayoutWall(isles)
+    this.control.voidSpot = isles ? plotSpawn(this.homeSlot) : null
     // the whole layout in view: so is everyone in the room, with their real avatar
-    this.network.remotePlayers.viewRange = this.world.ground ? LAYOUT_SPAN : 0
+    this.network.remotePlayers.viewRange = isles ? LAYOUT_SPAN : 0
     this.applyDistance()
     if (w?.survival) this.control.survival.load(w.survival)
     // the room's game mode (creative: the server runs it so too)
@@ -834,24 +929,26 @@ export default class UI {
       const snap = await this.network.joinSolo(game.room.asRoom())
       const w = snap.welcome
       this.solo = game
-      this.title.stop()
       this.waypoints.set(w?.waypoints ?? [])
-      const spawn = w?.spawn ?? { ...GROUND_GATE }
+      const spawn = w?.spawn ?? plotSpawn(0)
       this.world.stop()
       this.terrain.newWorld(snap.seed, [], true, snap.gen)
+      // (single player: all six islands are the player's)
+      this.world.plot = ANY_PLOT
       this.enterWorld(w?.pos ?? spawn, spawn, game.name, true)
       this.control.face(0)
       this.settle(w, true)
       this.roomName = `${game.name} - saved on this device`
       this.refreshRoomButtons()
-      const hint = id ? 'Welcome back! Your map saves by itself' : 'This map is yours: build anything! It saves by itself'
+      const hint = id ? 'Welcome back! Your map saves by itself' : 'All six islands are yours: build anything! It saves by itself'
       this.whenIn(() => setTimeout(() => this.solo === game && this.toast(hint, 5000), 600))
     } catch (e) {
       console.error('[solo] could not open the map', e)
       this.network.leave()
       game?.close()
       this.solo = null
-      this.showTitle(e instanceof Error && e.name === 'SoloError' ? e.message : 'This map could not be opened. Check the internet connection once, then try again.')
+      this.entering = false
+      this.playPublic(e instanceof Error && e.name === 'SoloError' ? e.message : 'This map could not be opened. Check the internet connection once, then try again.')
     } finally {
       this.entering = false
     }
@@ -870,21 +967,18 @@ export default class UI {
     if (url) this.solo?.picture(url)
   }
 
-  /** back to the title page (the pause menu): single player saves first */
+  /** out of a single player map (the pause menu), saved first, into a room */
   private leaving = false
-  async exitToTitle() {
-    if (this.leaving) return
-    let why = ''
+  async exitSolo() {
     const solo = this.solo
-    if (solo) {
-      this.leaving = true
-      if (this.exitBtn) this.exitBtn.textContent = 'Saving...'
-      this.takePicture()
-      if (!(await solo.save())) why = 'Your last changes could not be saved: this device is out of space, or its storage is blocked.'
-      this.leaving = false
-    }
+    if (this.leaving || !solo) return
+    this.leaving = true
+    if (this.exitBtn) this.exitBtn.textContent = 'Saving...'
+    this.takePicture()
+    const saved = await solo.save()
+    this.leaving = false
     this.leaveRoom()
-    this.showTitle(why)
+    this.playPublic(saved ? '' : 'Your last changes could not be saved: this device is out of space, or its storage is blocked.')
   }
 
   /**
@@ -901,7 +995,7 @@ export default class UI {
         this.fail(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server.' : 'Maps are not available right now.', true)
         return 'failed'
       }
-      const target: WorldTarget = pick.worldId ? { worldId: pick.worldId } : { create: true, mode: 'plots', publicName: 'Build Ground' }
+      const target: WorldTarget = pick.worldId ? { worldId: pick.worldId } : { create: true, mode: 'plots', publicName: 'Pixel Island' }
       this.say(pick.worldId ? 'Joining a map...' : 'Opening a new map...')
       const r = await this.joinWorld(target, { quick: true })
       if (r !== 'full') return r
@@ -910,16 +1004,16 @@ export default class UI {
     return 'failed'
   }
 
-  // ------------------------------------------------------------ the title page, and the way into a room
+  // ------------------------------------------------------------ the way into a room
 
-  /** the boot screen (index.html) is up: it stays until the title page shows, or the player stands in a room */
+  /** the boot screen (index.html) is up: it stays until the player is on the islands */
   private bootUp = true
   /** the first frame is drawn (main.ts firstFrame) */
   private framed = false
   /** main.ts, once the first frame is drawn: the boot screen goes as soon as there is something under it */
   firstFrame() {
     this.framed = true
-    if (this.playing || this.title.open || this.busyTarget) this.endBoot()
+    if (this.playing || this.busyTarget) this.endBoot()
   }
   /** the boot screen away (the entering screen under it looks the same: it seems to carry on) */
   private endBoot() {
@@ -928,27 +1022,52 @@ export default class UI {
     bootDone()
   }
 
-  /** the mouse is the game's from the click that chose a map (the browser gives it only to a click) */
+  /** the mouse is the game's from a click (the browser gives it only to a click) */
   private grabMouse() {
     if (!isMobile) this.control.control.lock()
   }
 
-  /** the title page; why: what brought the player back to it (their map lost, full, not found) */
-  private showTitle(why = '') {
+  /** what became of the room the player was after: said once they are in another one */
+  private elsewhere = ''
+  private publicWay = () => this.joinPublic()
+  /** into a room open to everyone; why: what happened to the one the player was in or after */
+  private playPublic(why = '') {
     this.stopRetry()
     this.connectTries = 0
-    if (document.pointerLockElement) document.exitPointerLock()
-    this.enterScreen.hide()
-    if (this.badge) this.title.el.append(this.badge)
-    this.title.start(why)
-    boxity.screen('menu')
-    this.endBoot()
+    this.elsewhere = why
+    void this.enter(this.publicWay)
   }
 
-  /** the one line saying what is happening on the way in: the bar's in the local lobby, else the boot screen's or the entering screen's */
+  /**
+   * Sent away (idle too long, the same player in another tab): why, and a button back in. Nothing is joined
+   * until it is pressed: a page left open takes no place in a room.
+   */
+  private awayEl: HTMLElement | null = null
+  private showAway(why: string) {
+    if (!this.awayEl) {
+      const el = (this.awayEl = document.createElement('div'))
+      el.className = 'busy-panel hidden'
+      el.innerHTML = '<div class="busy-box away-box" role="dialog" aria-modal="true"><div class="busy-title">Build Your Pixel Island</div><div class="away-why"></div><button class="button">Play</button></div>'
+      el.querySelector('button')!.addEventListener('click', () => {
+        el.classList.add('hidden')
+        if (navigator.onLine) this.grabMouse()
+        void this.enter(this.localWay)
+      })
+      document.body.appendChild(el)
+    }
+    this.connectTries = 0
+    // (no hint of the play left over beside it)
+    this.toastEl.classList.remove('show')
+    this.toastUntil = 0
+    this.awayEl.querySelector('.away-why')!.textContent = why
+    this.awayEl.classList.remove('hidden')
+    boxity.screen('menu')
+  }
+
+  /** the one line saying what is happening on the way in: the bar's once the player walks about, else the boot screen's or the entering screen's */
   private say(text: string) {
     if (this.world.local) {
-      this.groundBar.setStatus(text)
+      this.isleBar.setStatus(text)
       this.enterScreen.roomStep = text
     } else if (this.bootUp) bootStep(text, 97)
     else this.enterScreen.step(text)
@@ -966,19 +1085,15 @@ export default class UI {
   /** counts the ways in given up (leaveRoom): one still running then says and does nothing more */
   private wayRun = 0
   /**
-   * Into a room by `way`, from the title page (or again, after the connection was lost): the land is made on
-   * this device while it runs (openLocalLobby). A failure that may pass is tried again by itself; else the title page says why.
+   * Into a room by `way`, as the game opens (or again, after the connection was lost): the land is made on
+   * this device while it runs (openLocalIsles). A failure that may pass is tried again by itself; any other
+   * leads into another room.
    */
   private async enter(way: () => Promise<WayEnd>) {
     if (this.entering || this.joining) return
-    if (this.title.open && !navigator.onLine) {
-      this.title.say('No internet connection. Single Player works without it.')
-      return
-    }
     if (!this.playing) {
-      this.title.stop()
-      this.openLocalLobby()
-      // its screen stays until the room is in with its builds (ROOM_MS at most: then the lobby is walked in)
+      this.openLocalIsles()
+      // its screen stays until the room is in with its builds (ROOM_MS at most: then the event island is walked on)
       this.enterScreen.waitRoom = () => !this.world.local
     }
     // (a failure: the player walks on, and it is tried again the same way)
@@ -1003,20 +1118,19 @@ export default class UI {
   }
 
   /**
-   * The local lobby. As a room is chosen the Build Ground's land is made here (it is the same in every new
-   * map: sim/valley.ts) while the way in runs, behind the entering screen: that one goes when the room is in
-   * and its whole map drawn (the user, 2026-12-24). Only when the room takes long (a phone over 4G: the
-   * platform's script, its matchmaker and relay; enterScreen.ts ROOM_MS) or is tried again does the player
-   * walk in this lobby meanwhile (the user, 2026-12-16). Nothing is built, broken or used, and the ground past the
-   * gate is a wall, until the room is in: its lobby then takes this one's place where the player stands
-   * (joinWorld). The pill at the top says how joining goes.
+   * The islands before the room is in. As a room is looked for its land is made here (it is the same in every map:
+   * sim/worldgen.ts generateIslands) while the way in runs, behind the entering screen: that one goes when the
+   * room is in and its whole map drawn (the user, 2026-12-24). Only when the room takes long (a phone over 4G:
+   * the platform's script, its matchmaker and relay; enterScreen.ts ROOM_MS) or is tried again does the player
+   * walk on the event island meanwhile. Nothing is built, broken or used until the room is in: then they are
+   * put on their own island (joinWorld). The pill at the top says how joining goes.
    */
-  private openLocalLobby() {
+  private openLocalIsles() {
     if (this.playing) return
     this.world.local = true
-    this.terrain.newWorld(GROUND_LOOK_SEED, [], false, GEN_VALLEY)
+    this.terrain.newWorld(ISLES_LOOK_SEED, [], false, GEN_ISLES)
     this.waypoints.set([])
-    // (Build Ground rooms are creative: the room says so again once in)
+    // (the islands' rooms are creative: the room says so again once in)
     this.world.setCreative(true)
     // the building blocks a new player starts with, in the hotbar from the first moment (the room's own
     // bag takes their place once in: the server gives the same to an empty hotbar)
@@ -1027,17 +1141,17 @@ export default class UI {
     }
     this.network.remotePlayers.viewRange = LAYOUT_SPAN
     this.applyDistance()
-    this.enterWorld(LOBBY_SPAWN, LOBBY_SPAWN, 'Build Ground', true)
+    this.enterWorld(EVENT_SPAWN, EVENT_SPAWN, 'Build Your Pixel Island', true)
     this.control.face(0)
-    setLayoutWall(true, true)
-    this.control.voidSpot = LOBBY_SPAWN
+    setLayoutWall(true)
+    this.control.voidSpot = EVENT_SPAWN
     this.roomName = 'Joining the map...'
     this.refreshRoomButtons()
-    this.groundBar.setStatus('Joining the map...')
+    this.isleBar.setStatus('Joining the map...')
     performance.mark('mb:local')
   }
-  /** the local lobby's way in (tried again after a failure) */
-  private localWay: () => Promise<WayEnd> = () => this.joinPublic()
+  /** the way into a room now (tried again after a failure) */
+  private localWay: () => Promise<WayEnd> = this.publicWay
   private connectTimer: ReturnType<typeof setInterval> | null = null
   private connectTries = 0
   private stopRetry() {
@@ -1045,15 +1159,15 @@ export default class UI {
     this.connectTimer = null
   }
   /**
-   * The way in failed in the local lobby: the server's trouble (or no internet) is tried again by itself
-   * while the player walks on (5 s, then 10, 20, 30 at most; the pause menu leads back to the title), anything
-   * else (a map gone, full, a wrong code) is the title page's to say
+   * The way in failed: the server's trouble (or no internet) is tried again by itself
+   * while the player walks on (5 s, then 10, 20, 30 at most). Anything else (a friend's room gone, full, a wrong
+   * code) leads into a room open to everyone, which says why
    */
   private localFailed(what = 'No map yet') {
-    if (!this.failureRetry) {
+    if (!this.failureRetry && this.localWay !== this.publicWay) {
       const why = this.failure || 'Could not join that map.'
       this.leaveRoom()
-      this.showTitle(why)
+      this.playPublic(`${why} You are in another one.`)
       return
     }
     this.stopRetry()
@@ -1065,7 +1179,7 @@ export default class UI {
         if (this.world.local) void this.enter(this.localWay)
         return
       }
-      this.groundBar.setStatus(`${what}: trying again in ${left} s`)
+      this.isleBar.setStatus(`${what}: trying again in ${left} s`)
       left--
     }
     tick()
@@ -1077,7 +1191,7 @@ export default class UI {
     return this.quickPlay()
   }
 
-  /** the private room played now: its code to send friends ('' : a public room) */
+  /** the room played now: its code, for the link to send friends ('' : none) */
   private roomCode = ''
   /** the Invite panel (ui/friends: loaded when it first opens) */
   private friendsUi: Promise<typeof import('./friends')> | null = null
@@ -1089,7 +1203,7 @@ export default class UI {
     }))
   }
 
-  /** Invite, in a private room: its code and link to send friends */
+  /** Invite: the friends to call into this room, and its link to send */
   private async openInvite() {
     if (!this.roomCode) return
     const ui = await this.loadFriendsUi()
@@ -1097,6 +1211,7 @@ export default class UI {
     // open under it (opened from there)
     this.invitePanel ??= new ui.InvitePanel({
       friends: () => boxity.getFriends(),
+      seats: ROOM_SEATS,
       invite: userId => boxity.inviteFriend(userId),
       signedIn: () => !!boxity.getUser(),
       game: GAME_SLUG,
@@ -1106,8 +1221,48 @@ export default class UI {
       }
     })
     if (!this.roomCode) return
-    this.invitePanel.open(this.roomCode, boxity.inviteLink(this.roomCode, true))
+    this.invitePanel.open(boxity.inviteLink(this.roomCode, true))
     boxity.screen('panel')
+  }
+
+  private visitPanel: VisitPanel | null = null
+  /** Visit (G): who is in this server, those who have played the longest first, and the way to their islands */
+  private async openVisit() {
+    if (!this.playing || !this.world.isles || this.network.solo) return
+    if (this.world.local) {
+      this.toast('Joining the map: the other islands open in a moment', 2500)
+      return
+    }
+    let ui: Awaited<ReturnType<typeof this.loadFriendsUi>>
+    try {
+      ui = await this.loadFriendsUi()
+    } catch {
+      this.toast('The list did not load: check your internet and try again')
+      return
+    }
+    // (the way there may have taken a while)
+    if (!this.playing || this.world.local || this.menuOpen || this.anyScreenOpen()) return
+    this.visitPanel ??= new ui.VisitPanel({
+      ask: () => this.network.askVisits(),
+      me: () => this.network.room?.sessionId ?? '',
+      at: () => plotAt(Math.floor(this.control.body.x), Math.floor(this.control.body.z)),
+      go: r => this.visit(r),
+      onClose: () => {
+        if (this.playing && !this.menuOpen && !isMobile) this.control.control.lock()
+        if (this.playing && !this.menuOpen) boxity.screen('gameplay')
+      }
+    })
+    this.network.onVisits ??= list => this.visitPanel?.show(list)
+    this.visitPanel.open()
+    this.control.mining = false
+    if (!isMobile) this.control.control.unlock()
+    boxity.screen('panel')
+  }
+  /** to a player's island: in by their gate, as they come in themselves */
+  private visit(r: VisitRow) {
+    if (!this.playing || this.world.local || r.plot < 0 || r.plot >= PLOTS.length) return
+    const spot = plotSpawn(r.plot)
+    this.goTo(spot.x, spot.y, spot.z, plotYaw(r.plot), r.plot !== this.world.plot ? `${r.name}'s island: look around! Only they can build here` : '')
   }
 
   /** the busy panel: tries again every 10 s on its own, Retry tries now */
@@ -1137,10 +1292,13 @@ export default class UI {
     this.busyEl.classList.add('hidden')
   }
 
-  /** the pause menu for the map played: Invite Friends in a private room only, what the way out is called, the map's name */
+  /** the pause menu for the map played: Invite Friends in a room, Save and Exit in single player, the map's name */
   private refreshRoomButtons() {
     this.inviteBtn?.classList.toggle('hidden', !this.roomCode)
-    if (this.exitBtn) this.exitBtn.textContent = this.solo ? 'Save and Exit' : 'Exit to Title'
+    if (this.exitBtn) {
+      this.exitBtn.textContent = 'Save and Exit'
+      this.exitBtn.classList.toggle('hidden', !this.solo)
+    }
     if (this.roomEl && this.roomEl.textContent !== this.roomName) this.roomEl.textContent = this.roomName
   }
 
@@ -1186,7 +1344,8 @@ export default class UI {
       this.backpackScreen.isOpen ||
       this.chestScreen.isOpen ||
       this.machineScreen.isOpen ||
-      this.funnelScreen.isOpen
+      this.funnelScreen.isOpen ||
+      !!this.visitPanel?.isOpen
     )
   }
 
@@ -1198,6 +1357,7 @@ export default class UI {
     this.chestScreen.close()
     this.machineScreen.close()
     this.funnelScreen.close()
+    this.visitPanel?.hide()
   }
 
   /** a short message above the hotbar */
@@ -1264,7 +1424,7 @@ export default class UI {
   }
 
   /**
-   * The name tag at the top right of the title screen (from onUserChanged): the Bloxity account's
+   * The name tag in the pause menu (from onUserChanged): the Bloxity account's
    * name and picture, or the guest name with a GUEST mark. There is no Log in / Log out: the game
    * plays as whoever is signed in to Bloxity, else as a guest.
    */
@@ -1303,10 +1463,14 @@ export default class UI {
     // creative: how to fly, a moment after the game starts (players never found the double tap)
     if (this.flyHintDue) {
       this.flyHintDue = false
-      setTimeout(() => {
+      const tell = () => {
         if (!this.playing || this.menuOpen || !this.world.creative || this.control.flying) return
+        // (after the line showing now)
+        const left = this.toastUntil - performance.now()
+        if (left > 0) return void setTimeout(tell, left + 400)
         this.toast(document.body.classList.contains('mobile') ? 'To fly: tap Fly (or double-tap Jump)' : 'To fly: press Space twice quickly', 7000)
-      }, 1200)
+      }
+      setTimeout(tell, 1200)
     }
     this.chat.setShown(this.chatOn())
     if (isMobile) {
@@ -1317,7 +1481,8 @@ export default class UI {
     this.crossHair.classList.remove('hidden')
     this.hotbar.setVisible(true)
     this.hud.setVisible(true)
-    this.groundBar.set(this.world.ground)
+    this.isleBar.setSolo(this.network.solo)
+    this.isleBar.set(this.world.isles)
     this.menuOpen = false
     this.control.paused = false
     if (!this.playing) {
@@ -1339,9 +1504,8 @@ export default class UI {
     this.toastUntil = 0
     this.menu?.classList.remove('hidden')
     this.crossHair.classList.add('hidden')
-    // the Lobby / Invite bar would lie over the menu's title (and, held upright, Boxity's badge); back on Resume
-    this.groundBar.set(false)
-    if (this.badge && this.badge.parentElement !== this.menu) this.menu?.append(this.badge)
+    // the island / Invite bar would lie over the menu's title (and, held upright, Boxity's badge); back on Resume
+    this.isleBar.set(false)
     // (the map keeps running while the menu is open) single player: saved now, with a picture now and then
     // (in a task of its own: the menu shows first)
     const solo = this.solo
@@ -1354,14 +1518,14 @@ export default class UI {
     boxity.screen('menu')
   }
 
-  /** out of the map (to the title page), or of the way into one: the world stopped, the play screens away */
+  /** out of the map, or of the way into one: the world stopped, the play screens away */
   leaveRoom = () => {
     this.wayRun++
     this.entering = this.joining = false
     this.stopRetry()
     this.hideBusy()
     this.world.local = false
-    this.groundBar.setStatus('')
+    this.isleBar.setStatus('')
     this.enterScreen.hide()
     this.onceIn.length = 0
     this.closeScreens()
@@ -1376,11 +1540,12 @@ export default class UI {
     this.world.stop()
     this.terrain.stop()
     this.playing = false
+    this.going.on = false
     this.menu?.classList.add('hidden')
-    this.groundBar.set(false)
+    this.isleBar.set(false)
     this.roomCode = ''
     this.roomName = ''
-    this.groundBar.setInvite('')
+    this.isleBar.setInvite('')
     this.hotbar.setVisible(false)
     this.joystick.setVisible(false)
     this.hud.setVisible(false)
@@ -1391,6 +1556,7 @@ export default class UI {
 
   update = () => {
     this.fps.update()
+    if (this.going.on) this.checkGoing()
     // the effects list, four times a second (the DOM changes only when a second ticks)
     if (++this.effectsTimer >= 15) {
       this.effectsTimer = 0
@@ -1411,7 +1577,11 @@ export default class UI {
     const free = !this.menuOpen && !this.anyScreenOpen() && !this.hud.deathOpen
     this.labels.setShown(free)
     this.labels.update(b.x, b.y, b.z)
-    // Build Ground: the bar's button says where it goes (a compare a frame; the DOM changes only at the edge)
-    this.groundBar.setOnGround(inGround(Math.floor(b.x), Math.floor(b.z)))
+    // the bar's button says where it goes (a compare a frame; the DOM changes only at the edge)
+    const on = this.world.isles ? plotAt(Math.floor(b.x), Math.floor(b.z)) : NO_PLOT
+    const home = on >= 0 && (this.world.plot === ANY_PLOT || on === this.world.plot)
+    if (home) this.homeSlot = on
+    this.isleBar.setHome(home)
+    this.isleBar.setBoating(this.world.boating)
   }
 }
