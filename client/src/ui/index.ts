@@ -62,6 +62,11 @@ const hasFlown = () => {
 /** on the way to another island at most this long (ms): then there anyway, its land coming in behind the loading screen */
 const GO_MS = 4000
 const ON_WAY = 'On the way...'
+/** under the buttons while there is no room: nobody has to wait for one */
+const WAIT_JOIN = 'Connecting... you can build already'
+const WAIT_LOST = 'Connection lost: you can go on building'
+/** until joining is tried again (ms): 2 to 5 s, and every 15 s once a minute has gone by (a bit apart: a whole room drops at once) */
+const retryPause = (tries: number) => (tries < 12 ? Math.min(5, 2 + tries) : 15) * 1000 + Math.random() * 800
 /** the island's other place in the room is waited for at most this long (ms) */
 const SHIFT_MS = 6000
 const markFlown = () => {
@@ -257,7 +262,7 @@ export default class UI {
       } else {
         this.openLocalIsles()
         this.fail('The connection to the map was lost.', true)
-        this.localFailed('Connection lost')
+        this.localFailed(true)
       }
     }
     // (urgent: it shows over an open inventory too)
@@ -1128,7 +1133,7 @@ export default class UI {
   /** the one line saying what is happening on the way in: the bar's once the player walks about, else the boot screen's or the entering screen's */
   private say(text: string) {
     if (this.world.local) {
-      this.isleBar.setStatus(text)
+      this.isleBar.setStatus(this.waitLine)
       this.enterScreen.roomStep = text
     } else if (this.bootUp) bootStep(text, 97)
     else this.enterScreen.step(text)
@@ -1223,23 +1228,27 @@ export default class UI {
     this.whenIn(() => this.isleHint())
     this.roomName = 'Joining the map...'
     this.refreshRoomButtons()
-    this.isleBar.setStatus('Joining the map...')
+    this.isleBar.setStatus((this.waitLine = WAIT_JOIN))
     performance.mark('mb:local')
   }
   /** the way into a room now (tried again after a failure) */
   private localWay: () => Promise<WayEnd> = this.publicWay
-  private connectTimer: ReturnType<typeof setInterval> | null = null
+  /** what the bar says while there is no room: one calm line, whatever the way in is at */
+  private waitLine = WAIT_JOIN
+  private connectTimer: ReturnType<typeof setTimeout> | null = null
   private connectTries = 0
   private stopRetry() {
-    if (this.connectTimer) clearInterval(this.connectTimer)
+    if (this.connectTimer) clearTimeout(this.connectTimer)
     this.connectTimer = null
   }
   /**
-   * The way in failed: the server's trouble (or no internet) is tried again by itself
-   * while the player walks on (5 s, then 10, 20, 30 at most). Anything else (a friend's room gone, full, a wrong
-   * code) leads into a room open to everyone, which says why
+   * The way in failed: the server's trouble (or no internet) is tried again by itself, soon, while the player walks
+   * on and builds: a server that slept is joined within seconds of being up (retryPause; the pauses grew to 30 s
+   * before, and a countdown looked as if there was something to wait for: the user, 2026-12-28). Anything else (a
+   * friend's room gone, full, a wrong code) leads into a room open to everyone, which says why. lost: the
+   * connection to a room dropped
    */
-  private localFailed(what = '') {
+  private localFailed(lost = false) {
     if (!this.failureRetry && this.localWay !== this.publicWay) {
       const why = this.failure || 'Could not join that map.'
       // (the player stays where they are)
@@ -1250,18 +1259,12 @@ export default class UI {
     }
     this.stopRetry()
     this.enterScreen.waitRoom = null
-    let left = Math.min(30, 5 * 2 ** this.connectTries++)
-    const tick = () => {
-      if (left <= 0 || !this.world.local) {
-        this.stopRetry()
-        if (this.world.local) void this.enter(this.localWay)
-        return
-      }
-      this.isleBar.setStatus(`${what || 'Joining the map'}: again in ${left} s`, !!what)
-      left--
-    }
-    tick()
-    this.connectTimer = setInterval(tick, 1000)
+    if (lost) this.waitLine = WAIT_LOST
+    this.isleBar.setStatus(this.waitLine, lost)
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null
+      if (this.world.local) void this.enter(this.localWay)
+    }, retryPause(this.connectTries++))
   }
   /** a public room: the busiest with a free seat (or a new one) */
   private async joinPublic() {

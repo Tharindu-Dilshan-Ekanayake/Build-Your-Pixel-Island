@@ -49,8 +49,9 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   - The browser asks for the place it has the island at (`plot` in the join options; `Islands.open`). When that one is
     taken, the island comes in at its new place while the player stands on the old one, then they are moved to the
     same spot on it, looking the same way (`checkShift`).
-  - A connection that drops leaves them on their island too, as it is. A line under the buttons says how joining
-    goes once it takes over 3 s.
+  - A connection that drops leaves them on their island too, as it is. Joining is tried again
+    every 2 to 5 s (`retryPause`; every 15 s after about a minute), and a line under the buttons says that they
+    can build meanwhile, once it takes over 3 s.
 - **The loading page** (2026-12-28): a sunny day, an island in the sea and a villa on it that builds itself as the
   game loads. Pixels drawn on small canvases by a script in the page (`__scene` in `client/index.html`: about 5 kB
   gzip with its style, 2 ms to draw, no image to fetch); the entering screen shows the same picture and goes on from
@@ -2005,7 +2006,7 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
   - Tests: `client/scripts/perftest.mjs` waits for the room itself, not the local lobby.
   - (2026-12-17) Every way in walks the local lobby, not only the start: a room change, the connect
     screen's Try Again, and a dropped connection (back in the local lobby, the bar counting down to each
-    try: "Connection lost: trying again in N s"). The land no longer stands frozen behind a screen. Only
+    try; since 2026-12-28 no countdown: "Connection lost: you can go on building"). The land no longer stands frozen behind a screen. Only
     being sent away (idle too long, the same account in another tab) goes back to the title page. Your own
     room (`playMine`) opens from the local lobby too: before, it was refused there, so a player whose last
     room was their own got "Could not join a room" at the start.
