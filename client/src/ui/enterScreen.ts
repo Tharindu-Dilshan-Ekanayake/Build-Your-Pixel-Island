@@ -2,22 +2,24 @@
  * The screen between choosing a world and playing in it. Before it, the player stood in an empty sky
  * while the land came in round them chunk by chunk; now this covers the wait until the whole land in view
  * is drawn with everything built on it (the user, 2026-12-24: in with the map loaded, no
- * waiting there while it comes; VoxelTerrain.workLeft), then fades out. A room: joined first (waitRoom),
- * its builds in. Nobody is kept long: a room slow to answer (ROOM_MS) lets the player walk on the event
- * island made on this device meanwhile, a slow device (WHOLE_MS) lets them in with the land round them drawn.
+ * waiting there while it comes; VoxelTerrain.workLeft), then fades out. The room is not waited for (the user,
+ * 2026-12-28): the player is on their own island as this device kept it, and the room comes in under them. Only
+ * who has played before, on a device that has not kept their island yet, waits for the room (waitRoom), ROOM_MS at
+ * most. A slow device (WHOLE_MS) lets them in with the land round them drawn.
  *
- * The boot screen's look (index.html): the sunset sky, the fort that builds up as the land comes in
- * (its rules are in index.html's style, kept with the page), the bar, with the world's name over it and
- * a tip at the bottom. It also covers a long jump (a respawn far away, an
+ * The boot screen's look (index.html __scene, its rules in the page's style): a sunny day and an island in the
+ * sea whose villa builds up as the land comes in, the game's name (or the map's) over it, the bar and a tip under
+ * it. After the boot screen it goes on where that one was. It also covers a long jump (a respawn far away, an
  * Ember Gate, another island) when the land there is not drawn yet. Meanwhile the player waits on
  * their block (Control.held) and region uploads are not held back (VoxelTerrain.loading).
  */
+import { bootShown } from '../boot'
 import type Control from '../control'
 import type VoxelTerrain from '../voxel'
 
 /** the chunks drawn round the player before the screen goes: out to this many (or the view distance) */
 const NEAR = 3
-/** a room not in after this long (ms): onto the event island made here (ui/index.ts openLocalIsles), the room comes in under the player */
+/** a room waited for (waitRoom) and not in after this long (ms): onto the bare island, the room comes in under the player */
 const ROOM_MS = 8000
 /** the whole land not in after this long (ms): in with the land round the player (NEAR) */
 const WHOLE_MS = 10000
@@ -34,6 +36,8 @@ const SETTLE_FRAMES = 2
 const MAX_MS = 15000
 /** up this long (ms) and the world never came (a failed start): away */
 const NEVER_MS = 30000
+/** the game's name: the islands made here before a room is in go by it (ui/index.ts openLocalIsles) */
+export const GAME_TITLE = 'Build Your Pixel Island'
 /** the fade out (ms; style.css .enter-screen) */
 const FADE_MS = 350
 
@@ -63,12 +67,12 @@ export default class EnterScreen {
     el.className = 'enter-screen hidden'
     el.setAttribute('aria-live', 'polite')
     el.innerHTML =
-      '<div class="es-stars"></div><div class="es-hills"></div>' +
       '<div class="es-title"></div>' +
-      '<div class="fort" aria-hidden="true"><div class="ghost"></div><div class="rise"><div class="stone"></div><i class="slit l"></i><i class="slit r"></i><i class="gate"></i></div><i class="flag l"></i><i class="flag r"></i><i class="drop"></i></div>' +
-      '<div class="es-bar"><div></div></div>' +
+      '<div class="es-bar scene-bar"><div></div></div>' +
       '<div class="es-info"><span class="es-step"></span><span class="es-pct"></span></div>' +
       '<div class="es-tip"></div>'
+    const scene = (window as unknown as { __scene?: () => HTMLElement }).__scene?.()
+    if (scene) el.prepend(scene)
     document.body.appendChild(el)
     this.el = el
     this.titleEl = el.querySelector('.es-title') as HTMLElement
@@ -89,6 +93,10 @@ export default class EnterScreen {
   /** up (fading out included) */
   open = false
   private fading = false
+  /** nothing of the world is seen */
+  get covers() {
+    return this.open && !this.fading
+  }
   /** the world is in and the player placed (until then nothing round them counts: start) */
   private started = false
   private shownAt = 0
@@ -103,7 +111,7 @@ export default class EnterScreen {
   onDone: (() => void) | null = null
   /** also waited for before it goes (main.ts: the shaders compiled, a program a task) */
   waitFor: (() => boolean) | null = null
-  /** a room being joined: is it in? (ui/index.ts enter; null: none, or no longer waited for) */
+  /** a room waited for: is it in? (ui/index.ts enter; null: none, or no longer waited for) */
   waitRoom: (() => boolean) | null = null
   /** how joining goes, for the bar's line */
   roomStep = ''
@@ -145,15 +153,19 @@ export default class EnterScreen {
     this.roomIn = false
     this.most = 0
     this.shownAt = performance.now()
-    // (a room entered afresh after the islands made here: the bar goes on)
-    if (!again) this.shown = 0
+    // (from the boot screen, or a room entered afresh after the islands made here: the bar goes on)
+    const boot = bootShown()
+    if (!again) this.shown = boot?.part ?? 0
     this.base = this.shown
     this.pctShown = -1
     this.stepShown = ''
     this.readyFrames = 0
-    this.titleEl.textContent = title
-    this.titleEl.classList.toggle('hidden', !title)
-    if (!again) this.tipEl.textContent = TIPS[Math.floor(Math.random() * TIPS.length)]
+    // (the game's own name is drawn in the picture)
+    const named = !!title && title !== GAME_TITLE
+    this.titleEl.textContent = named ? title : ''
+    this.titleEl.classList.toggle('hidden', !named)
+    this.el.classList.toggle('named', named)
+    if (!again) this.tipEl.textContent = boot?.tip || TIPS[Math.floor(Math.random() * TIPS.length)]
     this.paint(this.shown, 'Shaping the land')
     this.el.classList.remove('hidden', 'gone')
     this.control.held = true
@@ -218,7 +230,7 @@ export default class EnterScreen {
       this.finish()
       return
     }
-    this.paint(this.shown, !this.whole ? 'Building around you' : !this.roomIn ? (left ? 'Shaping the land' : this.roomStep || 'Joining the map...') : 'Loading the whole map')
+    this.paint(this.shown, !this.whole ? 'Building around you' : !this.roomIn ? (left ? 'Shaping the land' : this.roomStep || 'Joining the map...') : 'Getting your island ready')
   }
 
   /** the bar, percent and step (the page only when they change) */

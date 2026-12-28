@@ -35,6 +35,26 @@ id the client connects to `ws://<page host>:2567` (the local server above).
  z =  96      [ 4 ]          [ 3 ]
 ```
 
+- **Straight onto one's own island** (2026-12-28: a server that slept takes up to half a minute to start, and the
+  player used to stand on the event island till then). The page puts the player on their island at once
+  (`openLocalIsles` in `client/src/ui/index.ts`), and the server comes in under them with nothing to see:
+  - The island is drawn from a copy kept on this device (`client/src/saves/home.ts`, one record in IndexedDB, at
+    most about 2 MB, asked for by a script in `client/index.html` before the game's code is there, so nothing waits for it): its builds, the player's bag and its place among the six. The server's copy is the real one
+    and takes its place once in. No storage, or a first visit: a bare island. Who has played before on a device
+    that has no copy yet waits for the server, 8 s at most (`ROOM_MS`).
+  - They build at once. What they put up or take down is kept in order (`GameWorld.ahead`, 1,500 blocks at most,
+    in the record too) and sent as the first thing in the room (`built`, 6 bytes a block:
+    `server/src/sim/ahead.ts`), where each block goes in by the server's own rules (`buildAhead` in
+    `server/src/sim/session.ts`). Doors, chests, boats, signs and Visit wait for the server, and say so.
+  - The browser asks for the place it has the island at (`plot` in the join options; `Islands.open`). When that one is
+    taken, the island comes in at its new place while the player stands on the old one, then they are moved to the
+    same spot on it, looking the same way (`checkShift`).
+  - A connection that drops leaves them on their island too, as it is. A line under the buttons says how joining
+    goes once it takes over 3 s.
+- **The loading page** (2026-12-28): a sunny day, an island in the sea and a villa on it that builds itself as the
+  game loads. Pixels drawn on small canvases by a script in the page (`__scene` in `client/index.html`: about 5 kB
+  gzip with its style, 2 ms to draw, no image to fetch); the entering screen shows the same picture and goes on from
+  where the boot screen's bar was (`bootShown` in `client/src/boot.ts`).
 - **No title page.** The page joins a server with a free island as it starts (`playPublic` in
   `client/src/ui/index.ts`; asked for beside the engine's start, `warmJoin`). A friend's link (`?join=W05`,
   from Invite Friends in the pause menu) or Boxity's Join button (`?roomId=`) leads into that server; when it is
@@ -42,8 +62,8 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   another tab), a panel says why with a Play button.
 - **Quick to open.** Nothing waits for Boxity's script but joining the room: the islands are made meanwhile
   (`client/src/main.ts`), and the sound system starts as the player comes in. Page start to standing on the island
-  (`mb:shown`; built game, server on the same computer, processor 4x slower): 3.9 to 4.3 s on 4G, 6.7 to 6.9 s on
-  slow 4G. The settings Boxity's script starts with are not passed on (its graphics quality is High; a new
+  (`mb:shown`; built game, processor 4x slower): a first visit 3.6 to 4.2 s on 4G and 6.2 s on slow 4G, a later one
+  about 2.2 s on 4G, whether the server is awake or not. The settings Boxity's script starts with are not passed on (its graphics quality is High; a new
   player starts on LOW), only what the player changes there.
 - **Six seats, six islands** (`server/src/sim/plots.ts`: the layout, `ROOM_SEATS`). An island is 48 x 48 of
   grass with a beach and a dock with its player's name on the sign. The player comes in on theirs; H or the
@@ -1965,7 +1985,7 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
   - **The lobby's boards** paint one picture per task, each title sized with one text measure.
   - What is left is mostly the platform's servers: the SDK script (about 2.3 s to arrive), the
     endpoint (0.6 to 1.5 s), the matchmaker (about 1.1 s) and the relay's socket (about 0.8 s).
-- **Fifth pass: walk in the lobby while the room is joined** (2026-12-16). The Build Ground lobby is the
+- **Fifth pass: walk in the lobby while the room is joined** (2026-12-16; since 2026-12-28 on the player's own island, building: "The islands" at the top). The Build Ground lobby is the
   same land in every room, so the page makes it itself as it starts (`openLocalLobby` in
   `client/src/ui/index.ts`) and the player walks in it while the join above runs. On the same phone and
   4G, page start to walking (`mb:shown`) is 4.2 to 4.6 s; the room comes 2 to 3 s later.
@@ -1991,7 +2011,7 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
     room was their own got "Could not join a room" at the start.
   - The hotbar holds the starter building blocks from the first moment (`STARTER_HOTBAR`). The server
     gives them to any player whose hotbar is empty, not only one with an empty bag.
-- **Sixth pass: into the lobby with the whole map loaded** (2026-12-24, asked for: no waiting in the lobby
+- **Sixth pass: into the lobby with the whole map loaded** (2026-12-24; since 2026-12-28 the room is not waited for, asked for: no waiting in the lobby
   while the map comes). The entering screen stays until the room is joined and all the land in view is drawn
   with everything built on it (`enterScreen.ts` `whole`, `VoxelTerrain.workLeft`: the worker says how much
   is left). On a map with 67k blocks: a phone with a 4x slower CPU walked in at 0.9 s with 13 chunks drawn,

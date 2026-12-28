@@ -29,7 +29,7 @@ import { OPAQUE } from '../../server/src/sim/blocks.ts'
 import { MobType } from '../../server/src/sim/mobs.ts'
 import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_HURT, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, DAY_LENGTH, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
 import { MIDNIGHT, SUN_SETS, daylight, isDaytime, timeOfDay } from '../../server/src/sim/time.ts'
-import GameWorld, { LOCAL_SKY_TIME } from './world'
+import GameWorld from './world'
 import { setBlockIconPainter, warmIcons } from './items'
 import { quality } from './bloxity/quality'
 import { avatarWarmKit, preloadAvatarLoaders, setHeldModels } from './bloxity/avatar'
@@ -529,11 +529,12 @@ eventKnobs.onChange(applyKnobs)
 network.onKnobs = m => eventKnobs.fromRoom(m)
 /**
  * The hour the sky shows: the world's clock, or the event's hour. A change mid-game sweeps the sky
- * there over a few seconds (fast at first, settling gently); entering a world it is there at once.
+ * there over a few seconds (fast at first, settling gently); behind the entering screen it is there at once.
  */
 let shownHour: number | null = null
-/** the islands before the room was in were on (their midday sky): once the room is in, the sky sweeps to the room's hour */
+/** the islands before the room was in were on, their sky at the hour skyLast: once the room is in, the sky sweeps to the room's hour */
 let skyLocal = false
+let skyLast = 0
 const easeEventHour = (realTime: number, delta: number, snap: boolean) => {
   const real = timeOfDay(realTime)
   if (shownHour === null) {
@@ -614,10 +615,11 @@ let lastTick = 0
   // Boxity events: the room's server's values (single player: none, it asks no server for anything)
   eventKnobs.use(!ui.playing || network.solo ? 'none' : world.online ? 'room' : 'local')
   if (world.local !== skyLocal) {
-    if (skyLocal && world.online) shownHour ??= timeOfDay(LOCAL_SKY_TIME)
+    if (skyLocal && world.online) shownHour ??= skyLast
     skyLocal = world.local
   }
-  easeEventHour(world.skyTime, delta, !ui.playing)
+  if (skyLocal) skyLast = timeOfDay(world.skyTime)
+  easeEventHour(world.skyTime, delta, !ui.playing || ui.enterScreen.covers)
   weather.light = 0.3 + 0.7 * sky.daylight
   weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active, eye === 'air')
   // (the sky's clock: day and night come round on their own; a night slept through moves it apart from the world's time)

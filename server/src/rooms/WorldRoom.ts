@@ -10,7 +10,8 @@ import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
 import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
 import { GameSession } from '../sim/session.ts'
 import { GEN_ISLES, GEN_LATEST, GEN_VOID, findWorldSpawn, generateChunk, isIslesGen, spawnSpot } from '../sim/worldgen.ts'
-import { EVENT_SPAWN, LAYOUT_SPAN, NO_PLOT, ROOM_SEATS, STARTER_HOTBAR, plotSpawn, type VisitRow } from '../sim/plots.ts'
+import { EVENT_SPAWN, LAYOUT_SPAN, NO_PLOT, PLOTS, ROOM_SEATS, STARTER_HOTBAR, plotSpawn, type VisitRow } from '../sim/plots.ts'
+import { AHEAD_MAX, AHEAD_PER_MESSAGE, readAhead } from '../sim/ahead.ts'
 import Inventory, { HOTBAR_SIZE, applyInvOp, type InvOp, type ItemStack } from '../sim/inventory.ts'
 import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { MobType, mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
@@ -28,7 +29,7 @@ import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts
 import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
 import { ChatLimiter, cleanChat, type ChatLine } from '../sim/chat.ts'
 import { packSign } from '../sim/signs.ts'
-import { HOME, Islands, type Opened } from './islands.ts'
+import { HOME, Islands, atPlace, type Opened } from './islands.ts'
 import { TEAM_MAX, islandView, type IslandView, type IsleList } from '../sim/oneblock.ts'
 import { knobValues, knobsMessage, onKnobsChange } from '../events.ts'
 
@@ -120,6 +121,8 @@ export type JoinOptions = {
   guestKey?: string
   equipped?: unknown
   proportions?: unknown
+  /** the place (0..5) the browser has the player's island at already: theirs if it is free */
+  plot?: unknown
   /** the world to play (W01...); a missing one means the default world */
   worldId?: string
   /** make a new world (Colyseus create): it gets the next free id */
@@ -167,6 +170,8 @@ type PlayerData = {
   playedBase: number
   /** when they last called a boat */
   boatAt?: number
+  /** blocks built before they were in, still taken (sim/ahead.ts); each join: AHEAD_MAX */
+  aheadLeft?: number
   sessionStart: number
   /** joined with the creator's invite code (saved: a member of this world) */
   invited: boolean
@@ -923,6 +928,22 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       if (!p || !pd || !msg) return
       if (!this.editAllowed(msg.x, msg.y, msg.z) || !this.session.placeBlock(p, msg.x, msg.y, msg.z, msg.id, pd.inv)) this.correct(client, msg.x, msg.y, msg.z)
       this.ack(client, pd, msg.seq)
+    },
+
+    // what they built on their island before the room was in (the browser puts them on it at once): the first
+    // thing it sends, before it asks for the land
+    built: (client: Client, msg: { slot?: unknown; b?: unknown }) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      const left = pd?.aheadLeft ?? 0
+      if (!p || !pd || !this.isles || left <= 0 || !msg || !isInt(msg.slot) || msg.slot < 0 || msg.slot >= PLOTS.length || !(msg.b instanceof Uint8Array)) return
+      const list = readAhead(msg.b, Math.min(left, AHEAD_PER_MESSAGE))
+      pd.aheadLeft = left - list.length
+      for (const a of list) {
+        const at = atPlace(a, msg.slot, p.plot ?? NO_PLOT)
+        if (at && this.editAllowed(at.x, at.y, at.z)) this.session.buildAhead(p, at.x, at.y, at.z, at.id, at.up)
+      }
     },
 
     // a blow on another player (the server checks reach, the swing's charge and the spawn guard; Creative: no harm)
@@ -1997,7 +2018,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     let isle: Opened | null = null
     if (this.isles && !pd) {
       const guests = auth.accountId ? [...auth.carriedFrom.map(id => `legion_${id}`), ...(device ? [device] : [])] : []
-      isle = await this.isles.open(client.sessionId, key, guests)
+      isle = await this.isles.open(client.sessionId, key, guests, isInt(options?.plot) ? options.plot : NO_PLOT)
       if (!isle) throw new Error(`world ${this.worldId} is full`)
       if (key)
         try {
@@ -2042,6 +2063,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         seenSent: -1
       }
     }
+    pd.aheadLeft = AHEAD_MAX
     this.players.set(client.sessionId, pd)
     this.session.setJob(client.sessionId, rec?.job)
     // the world's creator: the first player with an account in a world this room made

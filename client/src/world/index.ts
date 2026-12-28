@@ -12,7 +12,7 @@ import * as THREE from 'three'
 import MobRenderer from '../mobs'
 import VoxelTerrain from '../voxel'
 import Control from '../control'
-import Network from '../network'
+import Network, { type ChestView } from '../network'
 import { removalResult } from '../../../server/src/sim/removal.ts'
 import { FLAG_BABY, FLAG_SHEARED, FLAG_TAMED, MOB_DEFS, MobType } from '../../../server/src/sim/mobs.ts'
 import { B, LIGHT_EMIT, LIQUID, SOLID } from '../../../server/src/sim/blocks.ts'
@@ -26,19 +26,27 @@ import SignText from '../voxel/signText'
 import { BOAT_SEAT } from '../../../server/src/sim/boats.ts'
 import Rowing from './rowing'
 import { packSign, unpackSign } from '../../../server/src/sim/signs.ts'
-import Inventory, { applyInvOp, consumeForPlace, eatHeld, wearForAttack, wearForBreak, type InvOp, type Slots } from '../inventory'
+import Inventory, { applyInvOp, consumeForPlace, eatHeld, wearForAttack, wearForBreak, type InvOp, type InvSnapshot, type Slots } from '../inventory'
 import { cleanSlots } from '../../../server/src/sim/chests.ts'
-import { STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
+import { MERGE, PARTNER_DY, PARTNER_ID, STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
 import { swapHeld, pickItemFor, HOTBAR_SIZE } from '../inventory'
 import { skyTimeOf } from '../../../server/src/sim/skyclock.ts'
-import { SUN_RISES, SUN_SETS } from '../../../server/src/sim/time.ts'
-
-/** the hour on the islands before the room is in: midday, the sun high (main.ts sweeps the sky to the room's hour once it is in) */
-export const LOCAL_SKY_TIME = (SUN_RISES + SUN_SETS) / 2
+import { START_TIME } from '../../../server/src/sim/time.ts'
+import { AHEAD_MAX, type Ahead } from '../../../server/src/sim/ahead.ts'
+import { BIG_PART, MODEL_PART, bigPaintingParts, modelParts } from '../../../server/src/sim/shapes.ts'
 
 const STATS_EVERY = 5
 /** a rider's push is sent at most this often (the simulation steps 10 times a second) */
 const PUSH_GAP_MS = 90
+
+/** the other cells of a block that takes several (a car, a big painting): x, y, z, id each (reused) */
+const parts: number[] = []
+const otherParts = (id: number, x: number, y: number, z: number) => {
+  parts.length = 0
+  if (MODEL_PART[id] >= 0) modelParts(id, x, y, z, parts)
+  else if (BIG_PART[id] >= 0) bigPaintingParts(id, x, y, z, parts)
+  return parts
+}
 
 export default class GameWorld {
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, terrain: VoxelTerrain, control: Control, network: Network) {
@@ -129,17 +137,10 @@ export default class GameWorld {
       // (a room just joined: nothing of the last one is ridden any more)
       this.letGo()
     }
+    // (joined, but the player not in yet: put in as they are, enterRoom)
     network.onInvState = (seq, snap, chest) => {
-      const inv = this.inventory
-      inv.loadSnapshot(snap)
-      // the server's copy of the open chest, then our newer actions on top of both
-      if (chest && this.chest && chest.key === this.chest.key) {
-        if (chest.slots) this.chest.slots = cleanSlots(chest.slots, 54)
-        else this.chest = null
-      }
-      this.pending = this.pending.filter(p => p.seq > seq)
-      for (const p of this.pending) p.apply(inv)
-      inv.changed()
+      if (this.local) this.bagIn = [seq, snap, chest]
+      else this.takeBag(seq, snap, chest)
     }
     // another player changed the chest we have open, or it is gone
     network.onChest = (key, slots) => {
@@ -305,6 +306,7 @@ export default class GameWorld {
   /** a cart item onto the rail, or a boat onto the water, at (x, y, z) */
   placeCart(x: number, y: number, z: number) {
     if (this.online) this.predict(() => {}, seq => this.network.sendCart(seq, x, y, z))
+    else this.wait()
   }
 
   /** throw the held splash potion along (dx, dy, dz) */
@@ -333,8 +335,9 @@ export default class GameWorld {
   private seq = 0
   private pending: { seq: number; apply: (inv: Inventory) => void }[] = []
 
+  /** in a room (not yet while the player is still on the islands made here: ui/index.ts joinWorld) */
   get online() {
-    return this.network.connected
+    return this.network.connected && !this.local
   }
 
   get inventory() {
@@ -344,22 +347,110 @@ export default class GameWorld {
   /** world seconds (day / night), smooth from frame to frame: the sim steps a tenth of a second at a time,
    *  the time not yet stepped (the accumulator) is added, so the sun, the light and the clouds glide */
   get time() {
-    return this.online ? this.network.worldTime : this.local ? LOCAL_SKY_TIME : 0
+    return this.online ? this.network.worldTime : this.local ? this.localSky : 0
   }
 
   /** the part of the day shown (sun, moon, light, birdsong): the sky's clock, which runs on its own (skyclock.ts) */
   get skyTime() {
-    return this.online ? skyTimeOf(this.network.skyClock, this.network.worldTime) : this.local ? LOCAL_SKY_TIME : 0
+    return this.online ? skyTimeOf(this.network.skyClock, this.network.worldTime) : this.local ? this.localSky : 0
   }
 
   // ------------------------------------------------------------ the pixel islands
 
   /**
-   * No room yet: the islands, bare, made on this device while one is joined (ui/index.ts openLocalIsles).
-   * Nothing is built, broken or used then (the room has the say); the room's builds come in on them, the
-   * land staying (voxel goRemote).
+   * No room yet: the islands, made on this device while one is joined (ui/index.ts openLocalIsles), the
+   * player on their own as it was when last seen here (saves/home.ts). They build on it at once: each block is
+   * kept in `ahead` and sent as the room lets them in (sim/ahead.ts). Doors, chests, boats and the rest wait
+   * for the room (onWait). The room's builds come in on them, the land staying (voxel goRemote).
    */
   local = false
+  /** the sky's hour then: a new map's (a server that slept opens one), or as it was when the connection was lost */
+  private localSky = START_TIME
+  /** built (or taken down) before the room was in, in order; the record on this device has it too */
+  ahead: Ahead[] = []
+  /** something that has to wait for the room was used (ui: says so) */
+  onWait: (() => void) | null = null
+  private wait() {
+    if (this.local) this.onWait?.()
+    return false
+  }
+  /** the hotbar as it was then, and the room's bag, come a moment before the player is in (enterRoom) */
+  private barWas: (string | undefined)[] = []
+  private bagIn: [number, InvSnapshot, ChestView | undefined] | null = null
+
+  /** the player on their island at place `slot`, no room yet (their bag laid out already); ahead: built there and not sent yet */
+  goLocal(slot: number, ahead: Ahead[]) {
+    this.local = true
+    this.plot = slot
+    this.ahead = ahead
+    this.bagIn = null
+    this.barWas = this.inventory.slots.slice(0, HOTBAR_SIZE).map(s => s?.id)
+  }
+
+  /**
+   * The room is in, the player's island at place `plot` there. Its bag takes the place of this device's (the same
+   * one), with what the player put in the hotbar and took in hand while they waited
+   */
+  enterRoom(plot: number) {
+    const waited = this.local
+    const inv = this.inventory
+    const bar = inv.slots.slice(0, HOTBAR_SIZE)
+    const sel = inv.selected
+    this.local = false
+    this.plot = plot
+    this.ahead = []
+    const bag = this.bagIn
+    this.bagIn = null
+    if (bag) this.takeBag(...bag)
+    if (!waited) return
+    bar.forEach((s, slot) => {
+      if (s && s.id !== this.barWas[slot]) this.invOp({ op: 'creative', id: s.id, count: s.count, slot })
+    })
+    if (!bag || inv.selected !== sel) this.invOp({ op: 'select', i: sel })
+  }
+
+  /** the room's bag, with our newer actions on top */
+  private takeBag(seq: number, snap: InvSnapshot, chest: ChestView | undefined) {
+    const inv = this.inventory
+    inv.loadSnapshot(snap)
+    // the server's copy of the open chest, then our newer actions on top of both
+    if (chest && this.chest && chest.key === this.chest.key) {
+      if (chest.slots) this.chest.slots = cleanSlots(chest.slots, 54)
+      else this.chest = null
+    }
+    this.pending = this.pending.filter(p => p.seq > seq)
+    for (const p of this.pending) p.apply(inv)
+    inv.changed()
+  }
+
+  /** a block of one's own at once, on this device only: with its other parts (a door's top, a bed's head, a car) */
+  private put(x: number, y: number, z: number, id: number) {
+    const t = this.terrain
+    this.ahead.push({ x, y, z, id, up: true })
+    const here = t.getBlock(x, y, z)
+    t.setBlock(x, y, z, MERGE[id] && MERGE[here] === MERGE[id] && here !== id ? MERGE[id] : id)
+    if (PARTNER_DY[id] > 0) t.setBlock(x, y + PARTNER_DY[id], z, PARTNER_ID[id])
+    if (isBed(id) && !isBedHead(id)) {
+      const [hx, hz] = bedPartner(id, x, z)
+      t.setBlock(hx, y, hz, id + (B.bed_head_n - B.bed_foot_n))
+    }
+    for (let k = 0, p = otherParts(id, x, y, z); k < p.length; k += 4) t.setBlock(p[k], p[k + 1], p[k + 2], p[k + 3])
+  }
+  /** taken down the same way (what stood on it stays up until the room says) */
+  private takeDown(x: number, y: number, z: number) {
+    const t = this.terrain
+    const id = t.getBlock(x, y, z)
+    this.ahead.push({ x, y, z, id, up: false })
+    // (the other parts first: they are found from this one)
+    const p = otherParts(id, x, y, z)
+    for (let k = 0; k < p.length; k += 4) if (t.getBlock(p[k], p[k + 1], p[k + 2]) === p[k + 3]) t.setBlock(p[k], p[k + 1], p[k + 2], B.air)
+    if (PARTNER_DY[id] && t.getBlock(x, y + PARTNER_DY[id], z) === PARTNER_ID[id]) t.setBlock(x, y + PARTNER_DY[id], z, B.air)
+    if (isBed(id)) {
+      const [hx, hz] = bedPartner(id, x, z)
+      if (isBed(t.getBlock(hx, y, hz))) t.setBlock(hx, y, hz, B.air)
+    }
+    t.setBlock(x, y, z, removalResult(t, x, y, z))
+  }
 
   /** the pixel islands (sim/plots.ts): six players' islands in the sea, the event island between them */
   get isles() {
@@ -367,9 +458,9 @@ export default class GameWorld {
   }
   /** the player's own island: 0..5, ANY_PLOT (single player: all of them), NO_PLOT (none yet) */
   plot = NO_PLOT
-  /** may the player build, break or use things at column (x, z)? Only on their own island, once in the room (the server checks) */
+  /** may the player build, break or use things at column (x, z)? Only on their own island (the server checks; before it is in: ahead) */
   mayEdit(x: number, z: number) {
-    return !this.isles || (this.online && mayBuild(this.plot, x, z))
+    return !this.isles || (mayBuild(this.plot, x, z) && (this.online || this.ahead.length < AHEAD_MAX))
   }
   /** is (x, y, z) in an island's shore? Nobody breaks it, its own player neither: it holds the sea back (sim/plots.ts) */
   onShore(x: number, y: number, z: number) {
@@ -426,6 +517,7 @@ export default class GameWorld {
     if (this.creative) this.setCreative(false)
     this.signs.clear()
     this.plot = NO_PLOT
+    this.ahead = []
     this.chest = null
     this.renderer.clear()
     this.seq = 0
@@ -535,7 +627,13 @@ export default class GameWorld {
 
   /** an inventory screen / hotbar action */
   invOp(op: InvOp) {
-    if (!this.online) return
+    if (!this.online) {
+      // (the bag before the room is in: this device's until the room's comes, enterRoom)
+      if (!this.local) return
+      applyInvOp(this.inventory, op, { tableNear: true, cutterNear: true, altar: null, anvilNear: true, grindstoneNear: true, smithingNear: true, chest: null })
+      this.inventory.changed()
+      return
+    }
     // replays read the chest at that moment (the latest server copy)
     this.predict(
       inv => applyInvOp(inv, op, { tableNear: true, cutterNear: true, altar: null, anvilNear: true, grindstoneNear: true, smithingNear: true, chest: this.chest?.slots ?? null }),
@@ -547,7 +645,7 @@ export default class GameWorld {
   /** open the chest at (x, y, z): false when it is not usable (gone, out of reach, refused) */
   async openChest(x: number, y: number, z: number) {
     const key = `${x},${y},${z}`
-    if (!this.online) return false
+    if (!this.online) return this.wait()
     const slots = await this.network.openChest(key)
     this.chest = slots ? { key, slots: cleanSlots(slots, 54) } : null
     return !!this.chest
@@ -587,7 +685,8 @@ export default class GameWorld {
     const held = this.inventory.held
     const id = this.terrain.getBlock(x, y, z)
     const action = useAction(id, held?.id, x, y, z, (bx, by, bz) => this.terrain.getBlock(bx, by, bz))
-    if (!action || !this.online) return false
+    if (!action) return false
+    if (!this.online) return this.wait()
     {
       // till and strip at once (the server decides dry / wet farmland); bone meal and picking wait
       // for the server's result
@@ -620,7 +719,8 @@ export default class GameWorld {
 
   private bucketNow(x: number, y: number, z: number) {
     const r = bucketUse(this.inventory.held?.id, this.terrain.getBlock(x, y, z))
-    if (!r || !this.online) return false
+    if (!r) return false
+    if (!this.online) return this.wait()
     this.terrain.setBlock(x, y, z, r.block)
     this.predict(inv => void swapHeld(inv, r.into), seq => this.network.sendBucket(seq, x, y, z))
     return true
@@ -636,7 +736,7 @@ export default class GameWorld {
   }
 
   private breakNow(x: number, y: number, z: number, id: number) {
-    if (!this.online) return
+    if (!this.online) return this.local ? this.takeDown(x, y, z) : undefined
     // apply at once; the server echoes the final block (or corrects us)
     this.terrain.setBlock(x, y, z, removalResult(this.terrain, x, y, z))
     this.predict(inv => wearForBreak(inv, id), seq => this.network.sendBreak(seq, x, y, z))
@@ -647,7 +747,7 @@ export default class GameWorld {
   }
 
   private placeNow(x: number, y: number, z: number, id: number) {
-    if (!this.online) return
+    if (!this.online) return this.local ? this.put(x, y, z, id) : undefined
     this.terrain.setBlock(x, y, z, id)
     if (isBed(id) && !isBedHead(id)) {
       const [hx, hz] = bedPartner(id, x, z)

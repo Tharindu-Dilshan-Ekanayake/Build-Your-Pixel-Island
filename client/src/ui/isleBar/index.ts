@@ -3,11 +3,15 @@
  * takes the player between their own island and the event island in the middle: "Event Island" while they are
  * on their own, "My Island" everywhere else (the same as the H key). "Visit" (G) lists the players in the server
  * to go and see their islands; "Boat" (R) puts the player in a boat, and in one says "Get Out". "Invite", in a private room: its code to
- * send to friends (ui/friends). While no room is in yet, a line saying how joining one goes stands in for them.
+ * send to friends (ui/friends). A line under them says how joining goes when no room is in for a while (the player
+ * is on their island and builds meanwhile: a quick join is not worth a word).
  * On a computer the mouse is the game's while playing, so each button shows its key.
  * Plain DOM, changed only when the place, the room or visibility changes: nothing per frame.
  */
 export type IsleKey = 'isleHome' | 'visit' | 'boat'
+
+/** a room not in after this long (ms) is spoken of */
+const STATUS_MS = 3000
 
 export default class IsleBar {
   /** keyOf: the key that does what a button does ('': none to show, a phone) */
@@ -39,7 +43,7 @@ export default class IsleBar {
     }
     this.status.className = 'ground-status hidden'
     this.status.setAttribute('aria-live', 'polite')
-    this.bar.append(this.status, this.go, this.visit, this.boat, this.invite)
+    this.bar.append(this.go, this.visit, this.boat, this.invite, this.status)
     document.body.appendChild(this.bar)
     this.paint()
   }
@@ -50,7 +54,7 @@ export default class IsleBar {
   readonly boat = document.createElement('button')
   private readonly invite = document.createElement('button')
   private readonly status = document.createElement('div')
-  private statusText = ''
+  private statusTimer: ReturnType<typeof setTimeout> | 0 = 0
   private shown = false
   private home = false
   private afloat = false
@@ -102,23 +106,24 @@ export default class IsleBar {
     this.go.innerHTML = (home ? '<i class="ground-event-icon"></i><span>Event Island</span>' : '<i class="ground-home-icon"></i><span>My Island</span>') + this.key('isleHome')
   }
 
-  /** no room yet: how joining one goes, in place of the buttons ('' : in a room, the buttons back) */
-  setStatus(text: string) {
-    if (text === this.statusText) return
-    const was = this.statusText
-    this.statusText = text
-    if (text) this.status.textContent = text
-    if (!was !== !text) this.show()
+  /** no room yet: how joining one goes, said once it takes long, or at once (now) ('' : in a room) */
+  setStatus(text: string, now = false) {
+    if (!text || now) {
+      if (this.statusTimer) clearTimeout(this.statusTimer)
+      this.statusTimer = 0
+      this.status.classList.toggle('hidden', !text)
+    } else if (!this.statusTimer && this.status.classList.contains('hidden'))
+      this.statusTimer = setTimeout(() => {
+        this.statusTimer = 0
+        this.status.classList.remove('hidden')
+      }, STATUS_MS)
+    if (text && text !== this.status.textContent) this.status.textContent = text
   }
 
   /** which of them are up */
   private show() {
-    const wait = !!this.statusText
-    this.status.classList.toggle('hidden', !wait)
-    this.go.classList.toggle('hidden', wait)
-    this.visit.classList.toggle('hidden', wait || this.solo)
-    this.boat.classList.toggle('hidden', wait)
-    this.invite.classList.toggle('hidden', wait || !this.code)
+    this.visit.classList.toggle('hidden', this.solo)
+    this.invite.classList.toggle('hidden', !this.code)
   }
 
   /** the private room's code ('' : not a private room, no Invite button) */

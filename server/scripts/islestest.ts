@@ -6,7 +6,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileStore } from '../src/persist/fileStore.ts'
-import { Islands } from '../src/rooms/islands.ts'
+import { Islands, atPlace } from '../src/rooms/islands.ts'
+import { AHEAD_MAX, AHEAD_PER_MESSAGE, packAhead, readAhead, type Ahead } from '../src/sim/ahead.ts'
 import Inventory from '../src/sim/inventory.ts'
 import { GameSession, type SessionEvents } from '../src/sim/session.ts'
 import { VoxelWorld } from '../src/sim/voxel.ts'
@@ -17,7 +18,7 @@ import { turnBlock } from '../src/sim/turns.ts'
 import { BLOCK_DATA } from '../src/sim/content/index.ts'
 import { shapeBoxes } from '../src/sim/shapes.ts'
 import { MobType } from '../src/sim/mobs.ts'
-import { B, SOLID } from '../src/sim/blocks.ts'
+import { B, PARTNER_DY, SOLID } from '../src/sim/blocks.ts'
 import { WaterFlow, isWater } from '../src/sim/water.ts'
 import type { SimPlayer } from '../src/sim/mobs.ts'
 import { BOAT_DRAFT, boatFits, boatStep, waterline } from '../src/sim/boats.ts'
@@ -420,6 +421,84 @@ check('a place left is free again', (await d.isles.open('p7', null))?.slot === 2
   await r.isles.close('t')
   const q = makeRoom('roomK')
   check('play time comes along to the next room', (await q.isles.loadHome('legion_time'))?.playtime === 12345)
+}
+
+// the player is on their island before the room is in: it is given the place it has on their screen, and what
+// they built meanwhile goes in, by the same rules as any block
+{
+  const r = makeRoom('roomL')
+  check('the place wished for, when it is free', (await r.isles.open('a', 'legion_a', [], 4))?.slot === 4)
+  check('another one when it is taken', (await r.isles.open('b', 'legion_b', [], 4))?.slot === 0)
+  check('nonsense is no wish', (await r.isles.open('c', 'legion_c', [], 99))?.slot === 1 && (await r.isles.open('d', 'legion_d', [], -7))?.slot === 2)
+  // (the page loaded anew before the room knew it had gone)
+  check('back before the room knew they had left: their own place again', (await r.isles.open('a2', 'legion_a', [], 4))?.slot === 4 && r.taken.join() === 'a')
+  await r.isles.close('a')
+  check('which stays theirs', (await r.isles.open('e', 'legion_e', [], 4))?.slot === 3)
+  await r.isles.closeAll()
+
+  const list: Ahead[] = [{ x: -128, z: 127, y: 32, up: true, id: 1500 }, { x: 5, z: -9, y: 60, up: false, id: 3 }]
+  check('packed and read again', JSON.stringify(readAhead(packAhead(list), 500)) === JSON.stringify(list))
+  check('half a block, or more than may come, is left out', readAhead(packAhead(list).subarray(0, 11), 500).length === 1 && readAhead(packAhead(list), 1).length === 1)
+  check(`a message of ${AHEAD_PER_MESSAGE} blocks is under 4 KB`, packAhead(Array.from({ length: AHEAD_PER_MESSAGE }, () => list[0])).length < 4000 && AHEAD_MAX / AHEAD_PER_MESSAGE <= 5)
+
+  // a hut with a door, the grass taken up for its floor
+  const door = BLOCK_DATA.find(b => b?.name === 'oak_door' && PARTNER_DY[b.id] > 0)!.id
+  const build = (from: number): Ahead[] => {
+    const at = (dx: number, dz: number) => plotColumn(from, dx, dz)
+    const t = PLOT_TURN[from]
+    const out: Ahead[] = []
+    const put = (dx: number, y: number, dz: number, id: number, up = true) => {
+      const [x, z] = at(dx, dz)
+      out.push({ x, y, z, id: turnBlock(id, t), up })
+    }
+    for (let dx = 0; dx < 4; dx++)
+      for (let dz = 0; dz < 4; dz++) {
+        put(dx, LAND_Y, dz, B.grass_block, false)
+        put(dx, LAND_Y, dz, B.stone)
+        if ((dx === 0 || dx === 3 || dz === 0 || dz === 3) && !(dx === 1 && dz === 3)) put(dx, LAND_Y + 1, dz, B.spruce_planks)
+      }
+    put(1, LAND_Y + 1, 3, door)
+    return out
+  }
+  let wrong = 0
+  let first = ''
+  for (let from = 0; from < 6; from++)
+    for (let to = 0; to < 6; to++) {
+      const q = makeRoom(`roomM${from}${to}`)
+      await q.isles.open('x', null, [], to)
+      const p = q.player('x', to)
+      for (const a of build(from)) {
+        const b = atPlace(a, from, to)
+        if (!b || !q.session.buildAhead(p, b.x, b.y, b.z, b.id, b.up)) wrong++
+      }
+      // as it looks from the gate: the same in every place
+      let look = ''
+      for (let y = LAND_Y; y < LAND_Y + 4; y++)
+        for (let dx = -1; dx < 5; dx++)
+          for (let dz = -1; dz < 5; dz++) {
+            const [x, z] = plotColumn(to, dx, dz)
+            look += `${turnBlock(q.world.getBlock(x, y, z), -PLOT_TURN[to] & 3)} `
+          }
+      first ||= look
+      if (look !== first) wrong++
+      await q.isles.closeAll()
+    }
+  check('a hut built ahead stands the same, from any place in any other', wrong === 0 && first.includes(String(B.spruce_planks)) && first.includes(String(door)))
+
+  const q = makeRoom('roomN')
+  await q.isles.open('x', null, [], 0)
+  await q.isles.open('y', null, [], 1)
+  const p = q.player('x', 0)
+  const [x, z] = plotColumn(0, 3, 3)
+  const [ox, oz] = plotColumn(1, 3, 3)
+  const [sx, sz] = plotColumn(0, PLOT_HALF - 1, 0)
+  check('nothing else is broken than what was seen there', !q.session.buildAhead(p, x, LAND_Y, z, B.stone, false) && q.world.getBlock(x, LAND_Y, z) === B.grass_block)
+  check('nothing on another island', atPlace({ x: ox, y: LAND_Y + 1, z: oz, id: B.stone, up: true }, 0, 0) === null && !q.session.buildAhead(p, ox, LAND_Y + 1, oz, B.stone, true) && !q.session.buildAhead(p, ox, LAND_Y, oz, B.grass_block, false))
+  check('the shore stays', !q.session.buildAhead(p, sx, LAND_Y - 1, sz, q.world.getBlock(sx, LAND_Y - 1, sz), false))
+  check('no block that is no item, none in the ground', !q.session.buildAhead(p, x, LAND_Y + 1, z, 65000, true) && !q.session.buildAhead(p, x, LAND_Y + 1, z, B.air, true) && !q.session.buildAhead(p, x, LAND_Y, z, B.stone, true))
+  q.session.creative = false
+  check('not where blocks have to be earned', !q.session.buildAhead(p, x, LAND_Y + 1, z, B.stone, true))
+  await q.isles.closeAll()
 }
 await rm(dir, { recursive: true, force: true })
 console.log(failed ? `${failed} FAILED` : 'all passed')

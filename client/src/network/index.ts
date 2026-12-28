@@ -14,6 +14,7 @@ import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
 import { localServerUrl, quickPlaySoon, rememberWorld } from './api'
 import { ROOM_SEATS, type VisitRow } from '../../../server/src/sim/plots.ts'
+import { AHEAD_PER_MESSAGE, packAhead, type Ahead } from '../../../server/src/sim/ahead.ts'
 
 import type { InvOp, InvSnapshot } from '../../../server/src/sim/inventory.ts'
 
@@ -121,6 +122,14 @@ export class JoinGivenUp extends Error {
   }
 }
 const WORLD_ID_RE = /^W\d{2,6}$/
+/** a room was joined on this device before */
+export const playedBefore = () => {
+  try {
+    return !!localStorage.getItem(LAST_WORLD_KEY)
+  } catch {
+    return false
+  }
+}
 /** the world to join when none was chosen: ?world=, else the last one played, else W01 */
 export const defaultWorld = () => {
   const fromUrl = new URLSearchParams(location.search).get('world')
@@ -328,9 +337,13 @@ export default class Network {
       equipped: boxity.getEquipped(),
       proportions: boxity.getProportions(),
       ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}), ...(t.mode && t.mode !== 'survival' ? { mode: t.mode } : {}), ...((t.mode ?? 'survival') === 'survival' && t.difficulty === 'peaceful' ? { difficulty: 'peaceful' } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
-      ...(t.visit ? { visit: true } : {})
+      ...(t.visit ? { visit: true } : {}),
+      // (where the player's island is on screen already: there in the room too, if that place is free)
+      ...(this.plot >= 0 ? { plot: this.plot } : {})
     }
   }
+  /** the place the player's island is at here (ui/index.ts); -1: none */
+  plot = -1
 
   /** players online in the current world */
   get online(): number {
@@ -817,6 +830,11 @@ export default class Network {
 
   sendInv = (seq: number, op: InvOp) => {
     this.room?.send('inv', { seq, op })
+  }
+
+  /** what was built before the room was in, with the island at place `slot` (sim/ahead.ts): before the land is asked for */
+  sendAhead(slot: number, list: Ahead[]) {
+    for (let i = 0; i < list.length; i += AHEAD_PER_MESSAGE) this.room?.send('built', { slot, b: packAhead(list.slice(i, i + AHEAD_PER_MESSAGE)) })
   }
 
   /** we finished mining a block (the server applies it, wears the tool, spawns the drops) */
