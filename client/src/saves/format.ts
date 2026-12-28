@@ -6,12 +6,12 @@
  */
 import { difficultyOf, type Difficulty } from '../../../server/src/sim/difficulty.ts'
 
-/** 'plots': Build Ground (server/src/sim/ground.ts; the id is the first version's), the game's one mode since 2026-12-16 */
+/** 'plots': the pixel islands (server/src/sim/plots.ts), the game's one mode */
 export type GameMode = 'survival' | 'creative' | 'oneblock' | 'plots'
 /** a saved world's game mode (anything unknown is survival) */
 export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' || w.mode === 'oneblock' || w.mode === 'plots' ? w.mode : 'survival')
 /** a game mode's name on screen */
-export const modeName = (m: GameMode) => (m === 'creative' ? 'Creative' : m === 'oneblock' ? 'One Block' : m === 'plots' ? 'Build Ground' : 'Survival')
+export const modeName = (m: GameMode) => (m === 'creative' ? 'Creative' : m === 'oneblock' ? 'One Block' : m === 'plots' ? 'Pixel Island' : 'Survival')
 /** a saved world's difficulty (only a Survival world can be Peaceful; anything else is Normal) */
 export const difficultyOfWorld = (w: { mode?: unknown; difficulty?: unknown }): Difficulty => (modeOf(w) === 'survival' ? difficultyOf(w.difficulty) : 'normal')
 
@@ -58,7 +58,7 @@ export type WorldSave = {
   furnaces: unknown
   chests: unknown
   waypoints: unknown
-  /** fed, bred and tamed animals (content phase 6; older saves have none); a Build Ground's carts and boats */
+  /** fed, bred and tamed animals (content phase 6; older saves have none); with them the map's carts and boats */
   mobs?: unknown
   /** what is written on signs (2026-12; older saves have none) */
   signs?: unknown

@@ -1,7 +1,8 @@
 /**
- * Build Ground with friends (loaded when the panel first opens: ui/index.ts import()):
- * - Invite (in a private room): the player's Boxity friends, each with an Invite button (Boxity tells them and
- *   brings them into this room), and the room's code and link to send, copied or shared
+ * The islands with friends (loaded when a panel first opens: ui/index.ts import()):
+ * - Visit: everyone in the server, those who have played the longest first, each with a button to their island
+ * - Invite: the player's Boxity friends, each with an Invite button (Boxity tells them and brings them into
+ *   this room), and the room's link to send, copied or shared
  * Plain DOM in the busy panel's box, made once; nothing per frame. (It imports nothing: what it needs
  * comes from the host, so the first chunk and this one share no module, and no third chunk is split off.)
  */
@@ -88,6 +89,8 @@ export type InviteHost = {
   signedIn(): boolean
   /** this game's slug: friends playing it now come first */
   game: string
+  /** players a room seats */
+  seats: number
   onClose(): void
 }
 
@@ -96,7 +99,7 @@ const presenceOf = (f: LegionFriend, game: string): [number, string, string] => 
   const p = f.presence
   const s = p?.status ?? 'offline'
   if (s === 'in-game' || s === 'in_game')
-    return p?.gameSlug === game ? [0, 'here', 'Playing Builders Playground'] : [2, 'busy', p?.gameName ? `Playing ${p.gameName}` : 'In a game']
+    return p?.gameSlug === game ? [0, 'here', 'Playing Build Your Pixel Island'] : [2, 'busy', p?.gameName ? `Playing ${p.gameName}` : 'In a game']
   if (s === 'online') return [1, 'on', 'Online']
   if (s === 'away') return [3, 'away', 'Away']
   return [4, 'off', 'Offline']
@@ -104,14 +107,14 @@ const presenceOf = (f: LegionFriend, game: string): [number, string, string] => 
 /** at most this many friends listed */
 const FRIENDS_SHOWN = 60
 
-/** Invite, in a private room: Boxity friends to invite, and its code and link to copy or share */
+/** Invite: Boxity friends to call into this room, and its link to copy or share */
 export class InvitePanel {
   private panel: Panel
-  private codeEl = div('friends-code')
+  private linkEl = div('friends-link')
   private status = div('friends-error')
   private list = div('friends-list')
   private shareBtn: HTMLButtonElement
-  private code = ''
+  private copyBtn: HTMLButtonElement
   private link = ''
   /** friends invited to this room (their button stays "Invited") */
   private invited = new Set<string>()
@@ -120,41 +123,36 @@ export class InvitePanel {
 
   constructor(private host: InviteHost) {
     this.panel = new Panel('Invite Friends', () => host.onClose())
-    const say = (ok: boolean, what: string) => {
-      this.status.textContent = ok ? `${what} copied: send it to your friends` : 'Could not copy: select the code above and copy it'
+    const say = (ok: boolean) => {
+      this.status.textContent = ok ? 'Link copied: send it to your friends' : 'Could not copy: select the link above and copy it'
       this.status.classList.toggle('ok', ok)
     }
     this.shareBtn = button('Share...', () => {
-      void navigator.share?.({ title: 'Builders Playground', text: `Build with me in Builders Playground! Room code: ${this.code}`, url: this.link }).catch(() => {})
+      void navigator.share?.({ title: 'Build Your Pixel Island', text: 'Come and see my island in Build Your Pixel Island!', url: this.link }).catch(() => {})
     })
-    const row = div('friends-row')
-    row.append(
-      button('Copy Link', () => void copy(this.link).then(ok => say(ok, 'Link'))),
-      button('Copy Code', () => void copy(this.code).then(ok => say(ok, 'Code')))
-    )
+    this.copyBtn = button('Copy Link', () => void copy(this.link).then(say))
     this.panel.box.append(
       this.list,
-      div('friends-or', 'Or send this code. Friends choose Private Room on the title page and type it in, or open the link:'),
-      this.codeEl,
+      div('friends-or', 'Or send this link: it opens the game in your server.'),
+      this.linkEl,
       this.shareBtn,
-      row,
+      this.copyBtn,
       this.status,
-      div('friends-note', 'Up to 8 players, all building on this map. It is saved for next time.'),
+      div('friends-note', `Up to ${this.host.seats} players, each on an island of their own. Everyone's island is saved with them.`),
       button('Done', () => this.panel.hide())
     )
   }
 
-  open(code: string, link: string) {
-    if (code !== this.code) this.invited.clear()
-    this.code = code
+  open(link: string) {
+    if (link !== this.link) this.invited.clear()
     this.link = link
-    this.codeEl.textContent = code
+    this.linkEl.textContent = link
     this.status.textContent = ''
     // phones: the system's share sheet (messages, chat apps)
     this.shareBtn.classList.toggle('hidden', typeof navigator.share !== 'function')
     this.panel.show()
     void this.fillFriends()
-    ;(this.panel.box.querySelector('.friends-row .button') as HTMLButtonElement | null)?.focus()
+    this.copyBtn.focus()
   }
 
   /** the player's Boxity friends, those playing now first, each with Invite */
@@ -174,7 +172,7 @@ export class InvitePanel {
     }
     if (run !== this.loading) return
     if (!friends.length) {
-      this.list.replaceChildren(div('friends-note', 'No Boxity friends yet: add friends on Boxity, or send them the code below.'))
+      this.list.replaceChildren(div('friends-note', 'No Boxity friends yet: add friends on Boxity, or send them the link below.'))
       return
     }
     const sorted = friends
@@ -215,5 +213,98 @@ export class InvitePanel {
       return row
     })
     this.list.replaceChildren(div('friends-or', 'Your friends'), ...rows)
+  }
+}
+
+/** a player in the server (server/src/sim/plots.ts VisitRow) */
+type VisitRow = { id: string; name: string; plot: number; played: number }
+export type VisitHost = {
+  /** ask the server who is here (show() has the answer) */
+  ask(): void
+  /** this player's own session id */
+  me(): string
+  /** the island they stand on (-1: none) */
+  at(): number
+  /** go there */
+  go(row: VisitRow): void
+  onClose(): void
+}
+/** the list is asked for again this often while it is open (ms) */
+const VISITS_EVERY = 5000
+/** each island's colour, by its place in the server */
+const ISLE_COLORS = ['#c0563f', '#c98a22', '#5b8f2f', '#2f8f8a', '#4b6cb7', '#8a55b5']
+
+/** a play time in words */
+export const playedText = (s: number) => {
+  const m = Math.floor(s / 60)
+  if (m < 1) return 'Just started'
+  if (m < 60) return `Played ${m} min`
+  const h = Math.floor(m / 60)
+  return h < 100 && m % 60 ? `Played ${h} h ${m % 60} min` : `Played ${h} h`
+}
+
+/** Visit: the players in this server, the longest player at the top, and the way to each one's island */
+export class VisitPanel {
+  private panel: Panel
+  private list = div('friends-list visit-list')
+  private note = div('friends-note')
+  private timer: ReturnType<typeof setInterval> | undefined
+  /** what the rows show now (they are made again only when it changes) */
+  private shownKey = ''
+  isOpen = false
+
+  constructor(private host: VisitHost) {
+    this.panel = new Panel('Visit Players', () => {
+      clearInterval(this.timer)
+      this.isOpen = false
+      host.onClose()
+    })
+    this.panel.box.append(div('friends-or', 'See what they have built. Those who have played the longest are at the top.'), this.list, this.note, button('Close', () => this.hide()))
+  }
+
+  open() {
+    if (this.isOpen) return
+    this.isOpen = true
+    this.shownKey = ''
+    this.list.replaceChildren(div('friends-note', 'Looking who is here...'))
+    this.note.textContent = ''
+    this.panel.show()
+    ;(this.panel.box.lastElementChild as HTMLElement).focus()
+    this.host.ask()
+    this.timer = setInterval(() => this.host.ask(), VISITS_EVERY)
+  }
+  hide() {
+    this.panel.hide()
+  }
+
+  /** the server's answer */
+  show(rows: VisitRow[]) {
+    if (!this.isOpen) return
+    const me = this.host.me()
+    const at = this.host.at()
+    const sorted = [...rows].sort((a, b) => b.played - a.played || a.name.localeCompare(b.name))
+    const key = sorted.map(r => `${r.id},${r.name},${r.plot},${Math.floor(r.played / 60)}`).join('|') + at
+    if (key === this.shownKey) return
+    this.shownKey = key
+    this.list.replaceChildren(
+      ...sorted.map((r, i) => {
+        const mine = r.id === me
+        const row = div(`friend-row visit-row${mine ? ' visit-me' : ''}`)
+        const pic = div('friend-pfp', r.name.slice(0, 1).toUpperCase())
+        pic.style.background = ISLE_COLORS[r.plot % ISLE_COLORS.length]
+        const who = div('friend-who')
+        who.append(div('friend-name', mine ? `${r.name} (you)` : r.name), div('visit-played', playedText(r.played)))
+        const here = r.plot === at
+        const btn = button(here ? 'Here' : mine ? 'Home' : 'Visit', () => {
+          this.hide()
+          this.host.go(r)
+        })
+        btn.disabled = here
+        btn.classList.add('friend-invite', 'visit-go')
+        row.append(div(`visit-rank${i === 0 && sorted.length > 1 ? ' first' : ''}`, String(i + 1)), pic, who, btn)
+        return row
+      })
+    )
+    this.note.textContent = sorted.length > 1 ? '' : 'Nobody else is in this server yet. Players who join show up here.'
   }
 }

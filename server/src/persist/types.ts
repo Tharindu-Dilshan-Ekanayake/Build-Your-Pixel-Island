@@ -44,7 +44,7 @@ export type WorldRecord = {
   /** One Block worlds: the players' islands (sim/oneblock.ts OneBlock.toJSON) */
   oneblock?: unknown
 }
-/** 'plots': Build Ground (sim/ground.ts; the id is the first version's, Plot Build), the game's one mode since 2026-12-16; the others are older worlds' */
+/** 'plots': the pixel islands (sim/plots.ts), the game's one mode; the others are an older game's worlds */
 export type WorldMode = 'survival' | 'creative' | 'oneblock' | 'plots'
 /** a stored / sent mode, cleaned (anything else is survival) */
 export const worldModeOf = (m: unknown): WorldMode => (m === 'creative' || m === 'oneblock' || m === 'plots' ? m : 'survival')

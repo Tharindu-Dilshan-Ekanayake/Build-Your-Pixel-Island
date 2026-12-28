@@ -23,7 +23,7 @@ const MAX_HELD = 4
  * 2026-12-16: the earlier squared fall-off left the space between lamps dark); under rock (no sky light) a
  * torch lights as it always did.
  */
-const LIGHT_CURVE = /* glsl */ `
+export const LIGHT_CURVE = /* glsl */ `
 uniform float uSky;
 uniform vec3 uSkyColor;
 uniform vec3 uAmbient;
@@ -39,6 +39,16 @@ vec3 lightCurve(float sky, float block) {
   vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
   // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight); a cave is dark, not black
   return max(curve, max(vec3(0.07), uAmbient));
+}
+`
+
+/** colour grade (a few multiplies, no extra pass): saturation up, a soft S-curve, sunlit warmth */
+export const GRADE = /* glsl */ `
+vec3 grade(vec3 c) {
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  c = clamp(mix(vec3(l), c, 1.18), 0.0, 1.0);
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
+  return c * mix(vec3(1.0), vec3(1.04, 1.0, 0.95), clamp(l * 1.6 - 0.4, 0.0, 1.0));
 }
 `
 
@@ -92,13 +102,7 @@ varying vec2 vLight;
 varying vec3 vTint;
 varying vec3 vWorld;
 #include <fog_pars_fragment>
-// colour grade (a few multiplies, no extra pass): saturation up, a soft S-curve, sunlit warmth
-vec3 grade(vec3 c) {
-  float l = dot(c, vec3(0.299, 0.587, 0.114));
-  c = clamp(mix(vec3(l), c, 1.18), 0.0, 1.0);
-  c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
-  return c * mix(vec3(1.0), vec3(1.04, 1.0, 0.95), clamp(l * 1.6 - 0.4, 0.0, 1.0));
-}
+${GRADE}
 void main() {
   // a greedy quad repeats its tile once per block (vUv is the tile's corner there)
   vec2 uv = vUv;
@@ -192,9 +196,10 @@ waterBelow.side = THREE.BackSide
 /**
  * Stand-ins for the terrain's meshes, for the shader warm-up (main.ts): the land's meshes arrive with the
  * first chunks, after it, and each of its shaders was then a stall in the first seconds of play (and on
- * the first dive). One empty geometry for all: disposed once they are compiled.
+ * the first dive). One geometry for all, a triangle of no size: disposed once they are compiled and drawn.
  */
 export const warmTerrain = () => {
   const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(9, 3))
   return [opaqueMaterial, cutoutMaterial, waterMaterial, waterBelow].map(m => new THREE.Mesh(g, m))
 }

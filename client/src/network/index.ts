@@ -13,12 +13,13 @@ import { cleanSkyClock, newSkyClock, type SkyClock } from '../../../server/src/s
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
 import { localServerUrl, quickPlaySoon, rememberWorld } from './api'
+import { ROOM_SEATS, type VisitRow } from '../../../server/src/sim/plots.ts'
 
 import type { InvOp, InvSnapshot } from '../../../server/src/sim/inventory.ts'
 
 /**
- * The Colyseus client library (with its msgpack codec) loads on the first join, not at boot: the title
- * and single player never need it. `preloadMultiplayer` fetches it ahead, when the browser is idle.
+ * The Colyseus client library (with its msgpack codec) is a chunk of its own, asked for as the page starts
+ * (warmJoin) beside the engine's: neither waits for the other.
  */
 const colyseusClient = async () => (await import('@colyseus/sdk')).Client
 export const preloadMultiplayer = () => void import('@colyseus/sdk').catch(() => {})
@@ -26,8 +27,7 @@ export const preloadMultiplayer = () => void import('@colyseus/sdk').catch(() =>
 /**
  * What a join needs, asked for ahead and side by side: the Colyseus code, this browser's guest key and,
  * once the SDK is in, the matchmaker's endpoint. One after another they took about 3 s on a phone on 4G.
- * With the page's start when a link opened the game for a room; else as the title's Private Room or
- * Multiplayer page opens (ui/title/maps.ts; publicWay: Quick Join's pick too). Single player asks nothing.
+ * With the page's start (main.ts). publicWay: which room has a free island, too (no link says which one).
  */
 export const warmJoin = (publicWay: boolean) => {
   preloadMultiplayer()
@@ -77,6 +77,8 @@ export type Welcome = {
   invite?: string
   /** One Block: the player's island */
   isle?: IslandView | null
+  /** the player's own island: its place in the room (server/src/sim/plots.ts PLOTS) */
+  plot?: number
 }
 
 /**
@@ -228,8 +230,10 @@ export default class Network {
   /** Boxity events: what the live events set (sent on joining and on every change) */
   onKnobs?: (m: unknown) => void
   onRaid?: (info: RaidInfo | null) => void
-  /** content phase 11: on a cart (its id) or off it (null); a cart's chest / funnel opened */
-  onRide?: (mobId: number | null) => void
+  /** content phase 11: on a cart (its id) or off it (null); a boat: with where it is (x, y, z, heading); a cart's chest / funnel opened */
+  onRide?: (mobId: number | null, boat?: number[]) => void
+  /** everyone in the server, for the Visit panel (the answer to askVisits) */
+  onVisits?: (list: VisitRow[]) => void
   onCartOpen?: (key: string, size: number, slots: unknown[]) => void
   /** content phase 12: a boss's bar (null: none near) */
   onBoss?: (info: { name: string; left: number } | null) => void
@@ -253,6 +257,10 @@ export default class Network {
   onChunkEdits?: (buf: Uint8Array) => void
   /** connected again after a drop / sign-in: the world must be streamed again (edits may have changed) */
   onReattach?: (seed: number, gen: number) => void
+  /** back in a room after a drop or a sign-in: the player's island may be in another place now */
+  onWelcomeBack?: (w: Welcome) => void
+  /** island `slot` came with its player, or went with them */
+  onPlot?: (slot: number) => void
   /** someone else came into the room (a bloop: audio/effects.ts) */
   onJoined?: () => void
 
@@ -415,8 +423,7 @@ export default class Network {
    * WorldBusyError; false = one try (the busy panel runs its own retries).
    */
   join = async (target: WorldTarget = {}, retryBusy = true): Promise<WorldSnapshot> => {
-    // the matchmaker and the player's identity are the SDK's: it may still be on its way (the menu waits
-    // for it 1.5 s at most, main.ts)
+    // the matchmaker and the player's identity are the SDK's: it may still be on its way
     const run = ++this.run
     this.solo = false
     await boxity.ready
@@ -522,7 +529,7 @@ export default class Network {
   private async attach(room: Room, token: string | null, run: number) {
     // no SDK auto-reconnect: the server keeps no seat for a dropped player (no allowReconnection), so its
     // 15 tries only held the leave back about a minute on a frozen screen. A drop goes to onLeave at once:
-    // a rejoin on the platform (rejoinAfterDrop), else the local lobby, tried again (ui)
+    // a rejoin on the platform (rejoinAfterDrop), else the page's own islands, tried again (ui)
     room.reconnection.enabled = false
     // ask for our saved position / stats / inventory now, right behind the join's acknowledgement (the SDK
     // sent it before join resolved): the server answers right after the first full state, not one more
@@ -572,7 +579,8 @@ export default class Network {
     })
     room.onMessage('knobs', (m: unknown) => this.onKnobs?.(m))
     room.onMessage('raid', (m: RaidInfo | null) => this.onRaid?.(m))
-    room.onMessage('ride', (m: { mobId: number | null }) => this.onRide?.(m?.mobId ?? null))
+    room.onMessage('ride', (m: { mobId: number | null; boat?: number[] }) => this.onRide?.(m?.mobId ?? null, m?.boat))
+    room.onMessage('visits', (m: VisitRow[]) => Array.isArray(m) && this.onVisits?.(m))
     room.onMessage('boss', (m: { name: string; left: number } | null) => this.onBoss?.(m))
     room.onMessage('cart_open', (m: { key: string; size: number; slots: unknown[] }) => this.onCartOpen?.(m.key, m.size, m.slots))
     room.onMessage('explosion', (m: { x: number; y: number; z: number; blocks: number[] }) => this.onExplosion?.(m.x, m.y, m.z, m.blocks))
@@ -596,8 +604,12 @@ export default class Network {
     room.onMessage('welcome', (w: Welcome) => {
       if (this.welcomeWaiter) this.welcomeWaiter(w)
       // a rejoin (dropped, or signed in mid-game): the island panel as the server has it now
-      else if (w && 'isle' in w) this.onIsland?.(w.isle ?? null, null)
+      else if (w) {
+        if ('isle' in w) this.onIsland?.(w.isle ?? null, null)
+        this.onWelcomeBack?.(w)
+      }
     })
+    room.onMessage('plot', (m: { slot?: unknown }) => m && typeof m.slot === 'number' && m.slot >= 0 && m.slot < ROOM_SEATS && this.onPlot?.(m.slot))
     this.onAttach?.()
     // the plain clock until the world says otherwise (a moved sky comes with the hello)
     this.skyClock = newSkyClock()
@@ -668,7 +680,7 @@ export default class Network {
       this.last.x = NaN
       this.onReattach?.(room.state.seed, room.state.gen || 1)
     } catch (e) {
-      // (the player went back to the title meanwhile)
+      // (the player left the room meanwhile)
       if (run !== this.run) return
       console.error('[multiplayer] rejoin failed', e)
       this.onDisconnect && this.onDisconnect()
@@ -829,7 +841,16 @@ export default class Network {
   sendCart = (seq: number, x: number, y: number, z: number) => {
     this.room?.send('cart', { seq, x, y, z })
   }
-  sendRide = (push: [number, number] | null) => {
+  /** the Boat button: into a boat close by, or the player's own comes */
+  sendBoat = () => {
+    this.room?.send('boat', {})
+  }
+  /** who is in this server (onVisits) */
+  askVisits = () => {
+    this.room?.send('visits', {})
+  }
+
+  sendRide = (push: readonly number[] | null) => {
     this.room?.send('ride', { push })
   }
 

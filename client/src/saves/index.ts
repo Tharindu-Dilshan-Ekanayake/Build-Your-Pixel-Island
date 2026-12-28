@@ -1,12 +1,11 @@
 /**
  * Single player worlds saved on this device.
  *
- * - IndexedDB ("mc-saves"): `meta` (name, dates, play time, thumbnail) for the
+ * - IndexedDB ("pixel-island-saves"): `meta` (name, dates, play time, thumbnail) for the
  *   world list and `data` (the world itself) per world id. Edits are packed
  *   (3 bytes each), so even big worlds stay small.
  * - Falls back to localStorage when IndexedDB is unavailable (private mode,
  *   blocked storage); every access is wrapped so a failure never breaks play.
- * - The one save of older versions ("mc-world-v2") is imported once as "My World".
  * - Worlds are personal: each belongs to a scope, the Bloxity account ("user:<userId>") or
  *   "guest" for players who are not signed in. An account's worlds show only to that account;
  *   guest worlds show to everyone on the device (a world made before signing in, or in the
@@ -16,16 +15,15 @@
  *   it has them; this file is the device's own copy, which always works with no internet.
  * - Backups: a world as one file (exportWorld / importWorld), to keep or to move to another device.
  */
-import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
-import { BACKUP_MAX, cleanWorldName, decodeBackup, encodeBackup, fromBase64, newWorldId, toBase64, type Spot, type WorldInfo, type WorldMeta, type WorldSave } from './format'
+import { BACKUP_MAX, cleanWorldName, decodeBackup, encodeBackup, fromBase64, newWorldId, toBase64, type WorldInfo, type WorldMeta, type WorldSave } from './format'
 
 // the world's types and the backup format live in format.ts (the account worker uses them too)
 export { cleanWorldName, difficultyOfWorld, modeName, modeOf, newWorldId, type GameMode, type Spot, type WorldInfo, type WorldMeta, type WorldSave } from './format'
 
-const DB_NAME = 'mc-saves'
-const LEGACY_KEY = 'mc-world-v2'
-const LS_INDEX = 'mc-worlds-index'
-const LS_WORLD = 'mc-world-data-'
+// (names of this game's own: the game it grew from may have its worlds on the same address, on a developer's computer)
+const DB_NAME = 'pixel-island-saves'
+const LS_INDEX = 'pixel-island-index'
+const LS_WORLD = 'pixel-island-data-'
 
 const request = <T>(r: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -48,8 +46,8 @@ const seenBy = (m: WorldMeta, scope: string) => m.owner === scope || m.owner ===
 /** a world (saved, or the one being played) as a backup file */
 export const backupBlob = (meta: WorldInfo, save: WorldSave) => new Blob([encodeBackup(meta, save)], { type: 'application/json' })
 
-/** the file name of a world's backup ("My World" -> My-World.minebuild.json) */
-export const backupFileName = (name: string) => `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'world'}.minebuild.json`
+/** the file name of a world's backup ("My World" -> My-World.pixelisland.json) */
+export const backupFileName = (name: string) => `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'world'}.pixelisland.json`
 
 /** hand a file to the browser as a download */
 export const downloadFile = (blob: Blob, fileName: string) => {
@@ -77,7 +75,6 @@ export const seedFrom = (text: string) => {
 
 export default class Saves {
   private db: Promise<IDBDatabase | null> = this.open()
-  private migrated: Promise<void> | null = null
 
   private open(): Promise<IDBDatabase | null> {
     return new Promise(resolve => {
@@ -139,7 +136,6 @@ export default class Saves {
 
   /** the worlds this scope sees (its own and the device's guest worlds), most recently played first */
   async list(scope: string): Promise<WorldMeta[]> {
-    await (this.migrated ??= this.migrateLegacy(scope))
     const all = await this.allMeta()
     // worlds saved before worlds were personal belong to whoever opens the list first on this device
     for (const m of all) {
@@ -269,38 +265,4 @@ export default class Saves {
     }
   }
 
-  /** the single save of older versions becomes "My World" of this scope (removed only once it is safely stored) */
-  private async migrateLegacy(scope: string) {
-    let raw: string | null = null
-    try {
-      raw = localStorage.getItem(LEGACY_KEY)
-    } catch {
-      return
-    }
-    if (!raw) return
-    try {
-      const d = JSON.parse(raw) as { v?: number; seed?: number; edits?: [string, number][] } & Record<string, unknown>
-      if (d.v !== 2 || typeof d.seed !== 'number') return
-      const w = new VoxelWorld(d.seed)
-      w.loadEdits(Array.isArray(d.edits) ? d.edits : [])
-      const now = Date.now()
-      const meta: WorldMeta = { id: newWorldId(), owner: scope, name: 'My World', mode: 'survival', seed: d.seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
-      const save: WorldSave = {
-        v: 3,
-        seed: d.seed,
-        edits: w.packAllEdits(),
-        pos: d.pos as Spot,
-        spawn: d.spawn as Spot,
-        inventory: d.inventory,
-        survival: d.survival,
-        time: Number(d.time) || 0,
-        furnaces: d.furnaces ?? [],
-        chests: d.chests ?? [],
-        waypoints: d.waypoints ?? []
-      }
-      if (await this.put(meta, save)) localStorage.removeItem(LEGACY_KEY)
-    } catch (e) {
-      console.warn('[saves] could not import the old save', e)
-    }
-  }
 }

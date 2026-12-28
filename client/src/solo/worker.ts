@@ -4,17 +4,19 @@
  * the same messages, answered the same way (server/src/rooms/WorldRoom.ts), so prediction, chests, pistons,
  * signs and the rest work alike. Nothing here runs on the page's thread, so the map never costs it a frame.
  *
- * The map is a Build Ground (sim/ground.ts): the lobby, the gate and the valley (or the flat ground of the
- * first maps, once built on), creative and peaceful.
+ * The map is the pixel islands (sim/plots.ts), creative and peaceful: with nobody else in it, all six are
+ * the player's to build on (ANY_PLOT).
  * What changed is saved by itself (SAVE_GAP_MS), packed here and handed to the page to keep (saves/index.ts).
  */
-import { VoxelWorld, packChunkSet } from '../../../server/src/sim/voxel.ts'
+import { VoxelWorld, chunkOf, packChunkSet } from '../../../server/src/sim/voxel.ts'
 import { GameSession } from '../../../server/src/sim/session.ts'
-import { GEN_GROUND, GEN_VALLEY, generateChunk } from '../../../server/src/sim/worldgen.ts'
-import { GROUND_GATE, STARTER_HOTBAR } from '../../../server/src/sim/ground.ts'
+import { generateChunk } from '../../../server/src/sim/worldgen.ts'
+import { GEN_ISLES } from '../../../server/src/sim/gens.ts'
+import { ANY_PLOT, STARTER_HOTBAR, plotSpawn } from '../../../server/src/sim/plots.ts'
 import Inventory, { HOTBAR_SIZE, applyInvOp, type InvOp } from '../../../server/src/sim/inventory.ts'
 import { EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
-import { mobFlags, mobVariant, type SimPlayer } from '../../../server/src/sim/mobs.ts'
+import { MobType, mobFlags, mobVariant, type SimPlayer } from '../../../server/src/sim/mobs.ts'
+import { BOAT_SEAT } from '../../../server/src/sim/boats.ts'
 import type { FurnaceSlot } from '../../../server/src/sim/furnace.ts'
 import { cleanWaypoints, type Waypoint } from '../../../server/src/sim/waypoints.ts'
 import { cleanSkyClock, skyPlain } from '../../../server/src/sim/skyclock.ts'
@@ -51,8 +53,6 @@ class SoloWorld {
   /** the player (x, y, z: the eye), as the room's state has them */
   private me: SimPlayer
   private seq = 0
-  /** the kind of ground (sim/gens.ts) */
-  private gen = GEN_VALLEY
   private invDirty = true
   private openChest: string | null = null
   private seenSent = -1
@@ -68,13 +68,10 @@ class SoloWorld {
   private timer: ReturnType<typeof setInterval> | null = null
 
   constructor(private seed: number, save: WorldSave | null) {
-    // (a flat ground nobody has built on yet becomes the valley, like every new map; one with builds stays flat)
-    const flat = !!save && save.gen !== GEN_VALLEY
-    this.world = new VoxelWorld(seed, { generate: generateChunk, maxChunks: 1024, gen: { version: flat ? GEN_GROUND : GEN_VALLEY } })
+    // (made on another kind of land: its builds would hang in the sea, so it starts as new)
+    if (save && save.gen !== GEN_ISLES) save = null
+    this.world = new VoxelWorld(seed, { generate: generateChunk, maxChunks: 1024, gen: { version: GEN_ISLES } })
     if (save) this.world.loadPackedEdits(save.edits)
-    const grown = flat && !this.world.editCount
-    if (grown) this.world = new VoxelWorld(seed, { generate: generateChunk, maxChunks: 1024, gen: { version: GEN_VALLEY } })
-    this.gen = flat && !grown ? GEN_GROUND : GEN_VALLEY
     this.world.onEdit = () => this.changed()
     this.session = new GameSession(
       this.world,
@@ -95,7 +92,7 @@ class SoloWorld {
         onSplash: (fx, fy, fz, tx, ty, tz, t, color) => send('splash', { fx, fy, fz, tx, ty, tz, t, color }),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => send('splash', { fx, fy, fz, tx, ty, tz, t, color }),
         onSpell: (k, x, y, z) => send('spell', { k, x, y, z }),
-        onRide: (_id, mobId) => send('ride', { mobId }),
+        onRide: (_id, mobId, b) => send('ride', b?.type === MobType.boat ? { mobId, boat: [b.x, b.y, b.z, b.ry] } : { mobId }),
         onOpenCart: (_id, key, size) => {
           const view = this.session.openChest(this.me, key)
           this.openChest = view ? key : null
@@ -127,11 +124,12 @@ class SoloWorld {
       s.sim.loadThings(save.mobs)
     }
     s.creative = true
-    s.ground = true
+    s.isles = true
     s.peaceful = true
-    // (after `ground`: no creatures come onto a Build Ground, they would wander about the builds)
+    // (after `isles`: no creatures come onto the islands, they would wander about the builds)
     s.setKnobs(KNOB_DEFAULTS)
     s.resumeBrewing()
+    s.mendShores([...this.world.chunkEdits.keys()].map(chunkOf))
     s.loadCrops(this.world.chunkEdits)
     s.signs.onChange = (key, lines) => {
       post({ t: 'sign', key, text: lines ? packSign(lines) : null })
@@ -141,9 +139,9 @@ class SoloWorld {
     if (this.inv.slots.slice(0, HOTBAR_SIZE).every(i => !i)) STARTER_HOTBAR.forEach((id, i) => (this.inv.slots[i] = { id, count: 64 }))
     this.waypoints = cleanWaypoints(save?.waypoints)
     this.survival = save?.survival ?? null
-    const at = !grown && save?.pos && isNum(save.pos.x) && isNum(save.pos.y) && isNum(save.pos.z) ? save.pos : GROUND_GATE
-    this.me = { id: SOLO_ID, x: at.x, y: at.y + EYE_HEIGHT, z: at.z, dead: false, ry: 0, key: SOLO_ID, creative: true }
-    post({ t: 'ready', seed, gen: this.gen, time: s.time, signs: [...s.signs.signs].map(([k, lines]): [string, string] => [k, packSign(lines)]) })
+    const at = save?.pos && isNum(save.pos.x) && isNum(save.pos.y) && isNum(save.pos.z) ? save.pos : plotSpawn(0)
+    this.me = { id: SOLO_ID, x: at.x, y: at.y + EYE_HEIGHT, z: at.z, dead: false, ry: 0, key: SOLO_ID, creative: true, plot: ANY_PLOT }
+    post({ t: 'ready', seed, gen: GEN_ISLES, time: s.time, signs: [...s.signs.signs].map(([k, lines]): [string, string] => [k, packSign(lines)]) })
     this.run(true)
   }
 
@@ -229,10 +227,10 @@ class SoloWorld {
     const save: WorldSave = {
       v: 3,
       seed: this.seed,
-      gen: this.gen,
+      gen: GEN_ISLES,
       edits,
       pos: { x: this.me.x, y: this.me.y - EYE_HEIGHT, z: this.me.z },
-      spawn: { ...GROUND_GATE },
+      spawn: plotSpawn(0),
       inventory: this.inv.toJSON(),
       survival: this.survival,
       time: s.time,
@@ -251,7 +249,7 @@ class SoloWorld {
     this.packMs = this.savedAt - t0
   }
 
-  /** a message of the page's (the ones a Build Ground uses: rooms/WorldRoom.ts `messages`) */
+  /** a message of the page's (the ones the islands use: rooms/WorldRoom.ts `messages`) */
   on(type: string, m: Record<string, unknown>) {
     const p = this.me
     const s = this.session
@@ -270,7 +268,7 @@ class SoloWorld {
       case 'hello':
         send('welcome', {
           pos: { x: p.x, y: p.y - EYE_HEIGHT, z: p.z },
-          spawn: { ...GROUND_GATE },
+          spawn: plotSpawn(0),
           survival: this.survival,
           persistent: true,
           world: '',
@@ -361,6 +359,11 @@ class SoloWorld {
         if (typeof why === 'string') send('chat', { from: '', name: '', text: why })
         return this.ack(m.seq)
       }
+      case 'boat': {
+        const b = s.callBoat(p)
+        if (b) [p.x, p.y, p.z] = [b.x, b.y + BOAT_SEAT + EYE_HEIGHT, b.z]
+        return
+      }
       case 'ride': {
         const v = m.push
         p.push = Array.isArray(v) && v.length === 2 && v.every(n => isNum(n) && Math.abs(n) <= 1) ? [v[0] as number, v[1] as number] : undefined
@@ -378,7 +381,7 @@ class SoloWorld {
       case 'sleep':
         return send('sleep_result', { check: isInt(x) && isInt(y) && isInt(z) ? s.canSleep(p, x, y, z) : 'far' })
       case 'sign':
-        if (!isInt(x) || !isInt(y) || !isInt(z) || !s.groundLets(x, z)) return
+        if (!isInt(x) || !isInt(y) || !isInt(z) || !s.plotLets(p, x, z)) return
         if ((x + 0.5 - p.x) ** 2 + (y + 0.5 - p.y) ** 2 + (z + 0.5 - p.z) ** 2 > SIGN_REACH * SIGN_REACH) return
         return void s.writeSign(x, y, z, m.lines)
       case 'waypoints':

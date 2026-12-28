@@ -35,8 +35,9 @@ import {
 } from './types.ts'
 import { worldDifficultyOf, worldModeOf } from './types.ts'
 
-type ChunkDoc = { _id: string; w: string; x: number; z: number; e: Binary }
-type ChestDoc = { _id: string; w: string; k: string; s: unknown[] }
+/** gx (chunks, chests, worlds): only a guest's island (rooms/islands.ts) has it, when it may go */
+type ChunkDoc = { _id: string; w: string; x: number; z: number; e: Binary; gx?: Date }
+type ChestDoc = { _id: string; w: string; k: string; s: unknown[]; gx?: Date }
 type CounterDoc = { _id: string; seq: number }
 
 type WorldDoc = {
@@ -67,6 +68,7 @@ type WorldDoc = {
   online?: number
   /** when players last left (at most 10) */
   leaves?: number[]
+  gx?: Date
 }
 type PresenceDoc = { _id: string; at: Date }
 /** _id "<key>|<id>"; k: the account, i: the world id */
@@ -107,6 +109,8 @@ type PlayerDoc = PlayerRecord & { _id: string; w?: string; k?: string; gx?: Date
 const GUEST_KEEP_MS = 180 * 86_400_000
 /** when a key's records may go: guests' half a year on, accounts' never */
 const keepFor = (key: string) => (key.startsWith('guest_') ? { gx: new Date(Date.now() + GUEST_KEEP_MS) } : {})
+/** the same for what belongs to a world: only guests' own islands go (rooms/islands.ts) */
+const keepWorld = (worldId: string): { gx?: Date } => (worldId.startsWith('isle-guest_') ? { gx: new Date(Date.now() + GUEST_KEEP_MS) } : {})
 
 const SUMMARY_FIELDS = { _id: 1, seed: 1, publicName: 1, creator: 1, inviteCode: 1, private: 1, mode: 1, difficulty: 1, lastActiveAt: 1, updatedAt: 1, leaseUntil: 1, online: 1, leaves: 1 } as const
 const summaryOf = (d: WorldDoc, now: number): WorldSummary => ({
@@ -175,6 +179,10 @@ export class MongoStore implements Store {
     await worlds.createIndex({ mode: 1, lastActiveAt: -1 })
     await worlds.createIndex({ leaseRoom: 1 }, { sparse: true })
     await worlds.createIndex({ leaseUntil: 1 })
+    // a guest's island goes with their progress, once nobody came to it for GUEST_KEEP_MS (saveWorld)
+    await worlds.createIndex({ gx: 1 }, { expireAfterSeconds: 0, sparse: true })
+    await chunks.createIndex({ gx: 1 }, { expireAfterSeconds: 0, sparse: true })
+    await chests.createIndex({ gx: 1 }, { expireAfterSeconds: 0, sparse: true })
     const players = db.collection<PlayerDoc>('mc_players')
     await players.createIndex({ k: 1 })
     // a guest's progress (kept by their browser's guest key) goes by itself once unplayed for GUEST_KEEP_MS
@@ -262,6 +270,7 @@ export class MongoStore implements Store {
   }
 
   async saveWorld(worldId: string, owner: string, rec: WorldRecord) {
+    const keep = keepWorld(worldId)
     const r = await this.worlds.updateOne(
       { _id: worldId, leaseOwner: owner },
       {
@@ -283,10 +292,16 @@ export class MongoStore implements Store {
           mode: worldModeOf(rec.mode),
           difficulty: worldDifficultyOf(worldModeOf(rec.mode), rec.difficulty),
           ...(rec.oneblock !== undefined ? { oneblock: rec.oneblock } : {}),
-          ...(rec.sky !== undefined ? { sky: rec.sky } : {})
+          ...(rec.sky !== undefined ? { sky: rec.sky } : {}),
+          ...keep
         }
       }
     )
+    // (a guest's island: all of it is kept as long as its record)
+    if (keep.gx && r.matchedCount === 1) {
+      await this.chunks.updateMany({ w: worldId }, { $set: keep })
+      await this.chests.updateMany({ w: worldId }, { $set: keep })
+    }
     return r.matchedCount === 1
   }
 
@@ -305,7 +320,7 @@ export class MongoStore implements Store {
       const _id = `${worldId}:${c.cx}:${c.cz}`
       if (!c.packed.length) return { deleteOne: { filter: { _id } } }
       const e = new Binary(Buffer.from(c.packed.buffer, c.packed.byteOffset, c.packed.byteLength))
-      return { replaceOne: { filter: { _id }, replacement: { _id, w: worldId, x: c.cx, z: c.cz, e }, upsert: true } }
+      return { replaceOne: { filter: { _id }, replacement: { _id, w: worldId, x: c.cx, z: c.cz, e, ...keepWorld(worldId) }, upsert: true } }
     })
     for (let i = 0; i < ops.length; i += 500) await this.chunks.bulkWrite(ops.slice(i, i + 500), { ordered: false })
     return true
@@ -322,7 +337,7 @@ export class MongoStore implements Store {
     const ops: AnyBulkWriteOperation<ChestDoc>[] = chests.map(c => {
       const _id = `${worldId}:${c.key}`
       if (!c.slots) return { deleteOne: { filter: { _id } } }
-      return { replaceOne: { filter: { _id }, replacement: { _id, w: worldId, k: c.key, s: c.slots }, upsert: true } }
+      return { replaceOne: { filter: { _id }, replacement: { _id, w: worldId, k: c.key, s: c.slots, ...keepWorld(worldId) }, upsert: true } }
     })
     for (let i = 0; i < ops.length; i += 500) await this.chests.bulkWrite(ops.slice(i, i + 500), { ordered: false })
     return true

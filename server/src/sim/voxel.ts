@@ -280,6 +280,22 @@ export class VoxelWorld {
     this.chunkEdits.delete(key)
   }
 
+  /** Forget the edits of one chunk that `which` picks: the land is there as it was made (the chunk is made again when needed). */
+  dropEdits(cx: number, cz: number, which: (x: number, y: number, z: number) => boolean) {
+    const list = this.chunkEdits.get(chunkKey(cx, cz))
+    if (!list) return
+    let gone = 0
+    for (const i of list.keys())
+      if (which(cx * CHUNK + (i & 15), i >> 8, cz * CHUNK + ((i >> 4) & 15))) {
+        list.delete(i)
+        gone++
+      }
+    if (!gone) return
+    this.editCount -= gone
+    if (!list.size) this.chunkEdits.delete(chunkKey(cx, cz))
+    this.removeChunk(cx, cz)
+  }
+
   /** One chunk's edits packed (see packChunkSet): 3 bytes each, 4 for block ids from 256 up. */
   packChunkEdits(cx: number, cz: number): Uint8Array {
     const list = this.chunkEdits.get(chunkKey(cx, cz))
@@ -335,10 +351,16 @@ export class VoxelWorld {
     }
   }
 
-  /** Edits of one chunk as [localIndex, id] pairs (sent to the mesher worker). */
-  editsOf(cx: number, cz: number): [number, number][] {
+  /**
+   * Edits of one chunk as numbers, localIndex + id * CHUNK_VOLUME, for the mesher worker (handed over, not
+   * copied: an island built full is thousands of them, and a little array for each was garbage on both sides).
+   */
+  editsOf(cx: number, cz: number): Uint32Array {
     const list = this.chunkEdits.get(chunkKey(cx, cz))
-    return list ? [...list.entries()] : []
+    const out = new Uint32Array(list?.size ?? 0)
+    let n = 0
+    list?.forEach((id, i) => (out[n++] = i + id * CHUNK_VOLUME))
+    return out
   }
 
   private scanColumn(data: Uint16Array, lx: number, lz: number) {

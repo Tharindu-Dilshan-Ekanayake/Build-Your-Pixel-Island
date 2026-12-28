@@ -8,10 +8,10 @@ import NameTags from './nameTags'
 import { addHeldLight, heldGlow } from '../voxel/heldLight'
 import { Track, type Pose } from './interp'
 import { frameNow, isMobile, uploadFirst } from '../utils'
-import { ROOM_SEATS } from '../../../server/src/sim/ground.ts'
+import { ROOM_SEATS } from '../../../server/src/sim/plots.ts'
 
 // Rendering for other players.
-//  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
+//  - Everybody without a dressed avatar: 2 instanced meshes (body + head) = 2 draw calls, none while nobody is one.
 //  - The nearest N players (N from the quality preset) get a fully dressed
 //    Boxity avatar instead; the box instance is hidden for them.
 // Each player also owns a lightweight Group (no draw call) at their feet that
@@ -68,6 +68,15 @@ const HEAD_HURT = HEAD_COLOR.clone().lerp(HURT_RED, 0.65)
 const STRUCK_MS = 400
 /** within this long of the last flash they cannot be hurt again (their hurt cooldown: no new flash) */
 const HURT_COOLDOWN_MS = 500
+
+/**
+ * a player out of view, or far and standing as they stood last frame (`rests`): their rig's bones
+ * (dozens) are not placed. After that the root has moved or turned as far as three knows
+ * (matrixAutoUpdate), so all of it is placed that same frame
+ */
+const placeIfSeen = function (this: THREE.Object3D, force?: boolean) {
+  if (this.visible && !this.userData.rests) THREE.Object3D.prototype.updateMatrixWorld.call(this, force)
+}
 
 // scratch objects reused every frame (no allocation in the render loop)
 const dummy = new THREE.Object3D()
@@ -164,6 +173,8 @@ export default class RemotePlayers {
       this.body.setColorAt(i, BODY_COLOR)
       this.head.setColorAt(i, HEAD_COLOR)
     }
+    this.body.setMatrixAt(0, hidden)
+    this.head.setMatrixAt(0, hidden)
     scene.add(this.body, this.head)
     this.tags = new NameTags(scene)
   }
@@ -187,6 +198,10 @@ export default class RemotePlayers {
   tracked = new Map<string, Tracked>()
   frame = 0
   index = 0
+  /** players drawn as boxes this frame */
+  private boxes = 0
+  /** the boxes were drawn once (one of no size, as the room opens): their shader is ready for the first real one */
+  private boxesWarm = false
   alpha = 0
   delta = 0
   selfId = ''
@@ -216,7 +231,7 @@ export default class RemotePlayers {
     delta: number
   ) {
     this.frame++
-    this.index = 0
+    this.index = this.boxes = 0
     this.selfId = selfId
     this.now = frameNow()
     this.delta = delta
@@ -242,13 +257,14 @@ export default class RemotePlayers {
       this.chooseDressed()
     }
 
-    this.body.count = this.index
-    this.head.count = this.index
-    this.body.visible = this.head.visible = this.index > 0
-    uploadFirst(this.body.instanceMatrix, this.index)
-    uploadFirst(this.head.instanceMatrix, this.index)
-    if (this.body.instanceColor) uploadFirst(this.body.instanceColor, this.index)
-    if (this.head.instanceColor) uploadFirst(this.head.instanceColor, this.index)
+    const n = this.boxesWarm ? this.boxes : Math.max(1, this.boxes)
+    this.boxesWarm = true
+    this.body.count = this.head.count = n
+    this.body.visible = this.head.visible = n > 0
+    uploadFirst(this.body.instanceMatrix, n)
+    uploadFirst(this.head.instanceMatrix, n)
+    if (this.body.instanceColor) uploadFirst(this.body.instanceColor, n)
+    if (this.head.instanceColor) uploadFirst(this.head.instanceColor, n)
   }
 
   /**
@@ -277,6 +293,7 @@ export default class RemotePlayers {
     let s = this.tracked.get(id)
     if (!s) {
       const root = new THREE.Group()
+      root.updateMatrixWorld = placeIfSeen
       this.scene.add(root)
       s = {
         x: p.x, y: p.y, z: p.z, ry: p.ry, track: new Track(this.now, p.x, p.y, p.z, p.ry), seen: 0, since: this.now, root, avatar: null, dist: Infinity,
@@ -336,8 +353,14 @@ export default class RemotePlayers {
     } else if (walked < 0.001) s.stepDist = Math.max(s.stepDist, STEP_EVERY - STEP_FIRST)
 
     // feet-anchored root carries the rig and the chat bubbles
-    s.root.position.set(s.x, s.y - EYE_HEIGHT + lift, s.z)
-    s.root.rotation.y = s.ry
+    const at = s.root.position
+    const feet = s.y - EYE_HEIGHT + lift
+    const still = at.x === s.x && at.y === feet && at.z === s.z && s.root.rotation.y === s.ry
+    if (!still) {
+      at.set(s.x, feet, s.z)
+      s.root.rotation.y = s.ry
+    }
+    s.root.userData.rests = false
     // hurt: red for a moment (their own word, or our blow at once), and their cry from where they are
     const bit = ((p.act ?? 0) & ACT_HURT) !== 0
     if (bit && !s.hurtBit) this.onHurt?.(s.x, s.y - 0.6, s.z)
@@ -348,9 +371,16 @@ export default class RemotePlayers {
       if (hurt) s.hurtFrom = this.now
       s.avatar?.setHurt(hurt)
     }
-    // a dressed avatar out of view is not drawn (its skeleton is not worked out either)
-    ndc.set(s.x, s.y - 0.8, s.z).project(this.camera)
-    s.root.visible = s.dist < 9 || (ndc.z < 1 && ndc.x > -1.3 && ndc.x < 1.3 && ndc.y > -1.4 && ndc.y < 1.4)
+    // a dressed avatar out of view, or deep in the fog (all fog colour there, nothing to see), is not
+    // drawn (its skeleton is not worked out either)
+    ndc.set(s.x, s.y - 0.8, s.z)
+    const v = this.camera.matrixWorldInverse.elements
+    const depth = -(v[2] * ndc.x + v[6] * ndc.y + v[10] * ndc.z + v[14])
+    ndc.project(this.camera)
+    const wasSeen = s.root.visible
+    s.root.visible =
+      s.dist < 9 ||
+      (ndc.z < 1 && ndc.x > -1.3 && ndc.x < 1.3 && ndc.y > -1.4 && ndc.y < 1.4 && depth < ((this.scene.fog as THREE.Fog | null)?.far ?? 1e9) + 2)
     this.nameTag(s, p)
 
     // look / emote replication (ids only)
@@ -368,9 +398,13 @@ export default class RemotePlayers {
         if (emote) s.avatar.playEmote(emote, this.now)
         else s.avatar.stopEmote()
       }
-      s.avatar.update(this.now, s.moving)
       const far = s.dist >= this.animateFar2
-      if (s.root.visible && (!far || (this.frame + this.index) % 4 === 0)) {
+      const posed = s.root.visible && (!far || !wasSeen || (this.frame + this.index) % 4 === 0)
+      s.avatar.update(this.now, s.moving, posed)
+      // (a chat bubble beside the rig moves by itself)
+      s.root.userData.rests = still && wasSeen && s.root.visible && !posed && !s.avatar.fresh && s.root.children.length === 1
+      s.avatar.fresh = false
+      if (posed) {
         // the head's tilt arrives 10 times a second like the position: eased, not jumping between them
         pose.pitch += ((p.rx ?? 0) - pose.pitch) * a
         pose.act = p.act ?? 0
@@ -378,25 +412,24 @@ export default class RemotePlayers {
         pose.held = p.held ?? ''
         pose.off = p.off ?? ''
         s.avatar.animate(far ? this.delta * 4 : this.delta, this.now, pose)
+        s.avatar.followAccessories()
       }
     }
 
-    // positions are the remote camera (eye); build the body below it
-    if ((s.avatar && s.avatar.drawn) || this.now - s.since < BOX_AFTER_MS) {
-      // dressed (and its rig shown), or its real avatar still coming: no box
-      this.body.setMatrixAt(this.index, hidden)
-      this.head.setMatrixAt(this.index, hidden)
-    } else {
+    // positions are the remote camera (eye); build the body below it. Dressed (and its rig shown), or
+    // its real avatar still coming: no box
+    if (!(s.avatar && s.avatar.drawn) && this.now - s.since >= BOX_AFTER_MS) {
+      const box = this.boxes++
       dummy.rotation.set(0, s.ry, 0)
       dummy.position.set(s.x, s.y + lift - HEAD_SIZE - BODY_HEIGHT / 2, s.z)
       dummy.updateMatrix()
-      this.body.setMatrixAt(this.index, dummy.matrix)
+      this.body.setMatrixAt(box, dummy.matrix)
 
       dummy.position.set(s.x, s.y - HEAD_SIZE / 2, s.z)
       dummy.updateMatrix()
-      this.head.setMatrixAt(this.index, dummy.matrix)
-      this.body.setColorAt(this.index, s.hurtShown ? BODY_HURT : BODY_COLOR)
-      this.head.setColorAt(this.index, s.hurtShown ? HEAD_HURT : HEAD_COLOR)
+      this.head.setMatrixAt(box, dummy.matrix)
+      this.body.setColorAt(box, s.hurtShown ? BODY_HURT : BODY_COLOR)
+      this.head.setColorAt(box, s.hurtShown ? HEAD_HURT : HEAD_COLOR)
     }
 
     this.index++
@@ -416,14 +449,14 @@ export default class RemotePlayers {
     if (s.cell < 0 || s.dist >= NAME_FAR * NAME_FAR) return
     // above the avatar's own head (tall, big-headed or hatted avatars reach above the usual height)
     let y = s.y + NAME_UP
-    const top = s.avatar?.root.visible ? s.avatar.measureTop(this.now) : 0
+    const top = !s.avatar ? 0 : s.root.visible ? s.avatar.measureTop(this.now) : s.avatar.headTop
     if (top > 0) y = Math.max(y, s.root.position.y + top + 0.22)
     this.tags.add(s.cell, s.x, y, s.z)
   }
 
   /** dressed players this far away or more (squared blocks) are posed every 4th frame (the preset's ANIMATE_FAR) */
   private animateFar2 = ANIMATE_FAR.HIGH * ANIMATE_FAR.HIGH
-  /** how far the world is drawn (blocks; 0: the preset's distance). Build Ground: the whole layout */
+  /** how far the world is drawn (blocks; 0: the preset's distance): all the islands */
   viewRange = 0
 
   /** The nearest players inside the view distance get a real avatar, as many as the budgets allow. */
@@ -438,14 +471,14 @@ export default class RemotePlayers {
     const tris = this.peakTris
     this.peakCalls = this.peakTris = 0
     const triBudget = TRI_BUDGET[preset.name]
-    // (never fewer than a Build Ground room's other players: everyone keeps their real avatar, the user 2026-12-16)
+    // (never fewer than a room's other players: everyone keeps their real avatar, the user 2026-12-16)
     const floor = Math.min(base, ROOM_SEATS - 1)
     if (base === 0) this.dressCap = 0
     else if (calls > CALL_BUDGET * 0.92 || tris > triBudget * 0.92 || quality.fps < 45) this.dressCap = Math.max(floor, this.dressCap - 1)
     else if (calls < CALL_BUDGET - 14 && tris < triBudget * 0.8 && quality.fps >= 55 && wearing >= this.dressCap) this.dressCap = Math.min(hard, this.dressCap + 1)
     else if (this.dressCap < floor) this.dressCap = floor
     const dressed = this.dressCap
-    // as far as the world is drawn (the chunks in view; Build Ground: the whole layout), not a shorter avatar range
+    // as far as the world is drawn (the chunks in view: all the islands), not a shorter avatar range
     const range = Math.max(preset.avatarDistance, this.viewRange || preset.renderDistance * 16)
     const maxDist = range * range
     // building a rig is the costly part: at most one new avatar per second

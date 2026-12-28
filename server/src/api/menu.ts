@@ -26,8 +26,8 @@
 import { createEndpoint } from 'colyseus'
 import { deviceGuestKey, verifyGameTokenCached } from '../bloxity/auth.ts'
 import { DEFAULT_WORLD, getStore, newInviteCode, worldDifficultyOf, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
-import { GEN_LATEST, GEN_VALLEY, GEN_VOID } from '../sim/worldgen.ts'
-import { ROOM_SEATS } from '../sim/ground.ts'
+import { GEN_ISLES, GEN_LATEST, GEN_VOID } from '../sim/worldgen.ts'
+import { ROOM_SEATS } from '../sim/plots.ts'
 import { START_TIME } from '../sim/time.ts'
 import {
   ACTIVE_MS,
@@ -245,7 +245,7 @@ const oneBlockHome = async (store: MenuStore, keys: (string | null)[], hint: str
 /** Quick Play's pick: the busiest active world of `mode` with a free public seat and no queue, or { create: true } */
 const busiest = async (store: MenuStore, mode: ReturnType<typeof worldModeOf>, exclude: Set<string>) => {
   const now = Date.now()
-  // Build Ground: ROOM_SEATS seats a room (all on the one ground), none reserved
+  // the pixel islands: ROOM_SEATS seats a room (an island each), none reserved
   const seats = mode === 'plots' ? ROOM_SEATS : PUBLIC_SEATS
   const max = mode === 'plots' ? ROOM_SEATS : MAX_ONLINE
   // active worlds with a free public seat; a world with a queue is full for newcomers
@@ -257,7 +257,7 @@ const busiest = async (store: MenuStore, mode: ReturnType<typeof worldModeOf>, e
 
 const quickPlay = createEndpoint('/api/quickplay', { method: 'GET' }, async ctx => {
   const exclude = new Set(queryList(ctx as Ctx, 'exclude'))
-  // Build Ground is the game's one mode (the user, 2026-12-16): only its rooms, whatever an old page asks for
+  // the pixel islands are the game's one mode: only their rooms, whatever a page asks for
   const mode = worldModeOf('plots')
   try {
     return json(200, await busiest(await getStore(), mode, exclude))
@@ -397,7 +397,7 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
       const ok = await store.createWorldRecord(id, {
         seed: Math.random(),
         // One Block: the void (its islands are made as players come)
-        gen: mode === 'oneblock' ? GEN_VOID : mode === 'plots' ? GEN_VALLEY : GEN_LATEST,
+        gen: mode === 'oneblock' ? GEN_VOID : mode === 'plots' ? GEN_ISLES : GEN_LATEST,
         time: START_TIME,
         furnaces: [],
         mobs: [],

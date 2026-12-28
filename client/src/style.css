@@ -10,8 +10,7 @@ body {
 }
 
 /*
- * The title page has its own stylesheet (ui/title/title.css).
- * .menu is the pause menu (Esc): Resume, Invite Friends (a private room), Options, Exit to Title. Its buttons are carved stone with a green glow on hover.
+ * .menu is the pause menu (Esc): Resume, Invite Friends, Options. Its buttons are carved stone with a green glow on hover.
  */
 .menu-title {
   margin: -6vh 0 3vh;
@@ -30,25 +29,6 @@ body {
   text-shadow: 1px 1px 0 #000;
 }
 .menu-room:empty { display: none; }
-/* how many are playing now: bottom left of the title page */
-.online-count {
-  position: absolute;
-  left: 12px;
-  bottom: calc(14px + var(--safe-b, 0px));
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px 5px 10px;
-  font-size: 14px;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.55);
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  text-shadow: 1px 1px 0 #000;
-  pointer-events: none;
-}
-.online-count.hidden { display: none; }
-.online-count i { width: 10px; height: 10px; border-radius: 50%; background: #4be04b; box-shadow: 0 0 0 2px rgba(75, 224, 75, 0.3), 0 0 8px #4be04b; }
-@media (max-height: 520px) { .online-count { font-size: 12px; padding: 3px 9px 3px 8px; } }
 .menu-row { display: flex; gap: 8px; width: min(324px, 80vw); justify-content: space-between; }
 .menu-row .button { width: calc(50% - 4px); box-sizing: border-box; }
 .menu .menu-row { width: min(360px, 88vw); flex-wrap: wrap; justify-content: center; }
@@ -747,7 +727,7 @@ body {
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   padding: 5px 12px;
-  /* on a dark pill: white text alone was lost over the lobby's pale floor and the sky */
+  /* on a dark pill: white text alone was lost over pale sand and the sky */
   border-radius: 10px;
   background: rgba(16, 20, 28, 0.55);
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
@@ -2133,8 +2113,8 @@ body.mobile.portrait .tc-top { top: calc(56px + var(--safe-t)); }
 
 body.mobile.portrait .toast { top: max(28%, calc(206px + var(--safe-t, 0px) + 46px * var(--tc, 1))); }
 
-/* ---- Build Ground: the game's one mode (2026-12-16) ---- */
-/* the bar at the top middle in play (ui/ground): Build Ground / Lobby, and Invite in a private room.
+/* ---- the pixel islands: the game's one mode ---- */
+/* the bar at the top middle in play (ui/isleBar): My Island / Event Island, and Invite in a private room.
    Nothing of the game's at the top left (the user, 2026-12-16: Boxity's own menu is there); clear of the
    touch buttons (top right; below the bar on a phone held upright) */
 .ground-bar {
@@ -2166,9 +2146,12 @@ body.mobile.portrait .toast { top: max(28%, calc(206px + var(--safe-t, 0px) + 46
   touch-action: manipulation;
   user-select: none;
 }
+/* (a finger's 44 px, however small it looks) */
+body.mobile .ground-btn { position: relative; }
+body.mobile .ground-btn::after { content: ''; position: absolute; inset: -10px -4px; }
 .ground-btn:active { transform: translateY(1px); }
 .ground-btn.hidden { display: none; }
-/* the local lobby: joining a room (a dot that pulses), in place of the buttons */
+/* no room yet: joining one (a dot that pulses), in place of the buttons */
 .ground-status {
   display: flex;
   align-items: center;
@@ -2192,27 +2175,25 @@ body.mobile.portrait .toast { top: max(28%, calc(206px + var(--safe-t, 0px) + 46
 @keyframes ground-status-pulse { to { opacity: 0.25; } }
 .ground-status.hidden { display: none; }
 body.mobile .ground-status { font-size: 0.8rem; padding: 4px 8px 3px; }
-/* on the ground: the way back, in the lobby's stone */
-.ground-btn.to-lobby {
-  background: linear-gradient(#9a9a9a, #6b6b6b);
-  border-color: #cfcfcf #3d3d3d #3d3d3d #cfcfcf;
-  text-shadow: 1px 1px 0 #333;
+/* on one's own island: to the event, in its gold */
+.ground-btn.to-event {
+  background: linear-gradient(#e8a21c, #b56a0c);
+  border-color: #ffdc7a #6e3f06 #6e3f06 #ffdc7a;
+  text-shadow: 1px 1px 0 #5a3204;
 }
-/* a little house (the lobby) */
-.ground-lobby-icon {
+/* a little house (home) */
+.ground-home-icon {
   width: 14px;
   height: 12px;
   background: #fff;
   clip-path: polygon(50% 0, 100% 45%, 86% 45%, 86% 100%, 14% 100%, 14% 45%, 0 45%);
 }
-/* three bricks (the ground: build) */
-.ground-build-icon {
+/* a star (the event) */
+.ground-event-icon {
   width: 14px;
-  height: 12px;
-  background:
-    linear-gradient(#fff, #fff) 0 7px / 6px 5px no-repeat,
-    linear-gradient(#fff, #fff) 8px 7px / 6px 5px no-repeat,
-    linear-gradient(#fff, #fff) 4px 0 / 6px 5px no-repeat;
+  height: 14px;
+  background: #fff;
+  clip-path: polygon(50% 0, 64% 34%, 100% 38%, 73% 62%, 81% 98%, 50% 79%, 19% 98%, 27% 62%, 0 38%, 36% 34%);
 }
 body.mobile .ground-btn { font-size: 0.8rem; padding: 4px 8px 3px; }
 .ground-invite {
@@ -2231,7 +2212,57 @@ body.mobile .ground-btn { font-size: 0.8rem; padding: 4px 8px 3px; }
     linear-gradient(#fff, #fff) 11.25px 3.75px / 1.5px 4px no-repeat;
 }
 
-/* Build Ground with friends (ui/friends): the Invite panel, in the busy panel's box */
+/* Visit: the players here (ui/friends VisitPanel); Boat */
+.ground-visit {
+  background: linear-gradient(#a267d6, #6d3b9e);
+  border-color: #d3a8f5 #43215f #43215f #d3a8f5;
+  text-shadow: 1px 1px 0 #371a50;
+}
+/* two people */
+.ground-visit-icon {
+  width: 16px;
+  height: 12px;
+  background:
+    radial-gradient(circle at 5px 3.5px, #fff 3px, transparent 3.5px),
+    radial-gradient(ellipse at 5px 13px, #fff 5px, transparent 5.5px),
+    radial-gradient(circle at 12.5px 4.5px, #fff 2.3px, transparent 2.8px),
+    radial-gradient(ellipse at 12.5px 13px, #fff 4px, transparent 4.5px);
+}
+.ground-boat {
+  background: linear-gradient(#2fa9b8, #17707e);
+  border-color: #8fe3ee #0d434c #0d434c #8fe3ee;
+  text-shadow: 1px 1px 0 #0a3a42;
+}
+/* a sail over a hull */
+.ground-boat-icon {
+  width: 15px;
+  height: 14px;
+  background: #fff;
+  clip-path: polygon(46% 0, 46% 62%, 100% 62%, 80% 100%, 20% 100%, 0 62%, 38% 62%, 38% 54%, 8% 54%);
+}
+/* a computer: the key that does it */
+.ground-key {
+  padding: 0 5px;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: #fff;
+  text-shadow: none;
+  background: rgba(0, 0, 0, 0.38);
+  border-radius: 3px;
+}
+/* a phone held upright: four buttons side by side fit 360 px (Invite: its picture only) */
+body.mobile.portrait .ground-bar { gap: 6px; }
+body.mobile.portrait .ground-btn { white-space: nowrap; }
+body.mobile.portrait .ground-invite span { display: none; }
+.visit-rank { flex: 0 0 18px; text-align: center; color: #9a9a9a; }
+.visit-rank.first { color: #ffd84a; }
+.visit-played { font-size: 0.8rem; color: #ffe08a; }
+.visit-me { background: rgba(120, 220, 90, 0.12); border-color: rgba(140, 230, 110, 0.35); }
+.visit-list { max-height: min(56vh, 380px); }
+body.mobile .friends-box .button.visit-go { min-width: 76px; min-height: 44px; }
+
+/* playing with friends (ui/friends): the Invite panel, in the busy panel's box */
 .friends-box { display: flex; flex-direction: column; gap: 10px; }
 .friends-box .busy-title { margin-bottom: 0; }
 .friends-box .button { width: 100%; margin: 0; box-sizing: border-box; }
@@ -2239,16 +2270,19 @@ body.mobile .ground-btn { font-size: 0.8rem; padding: 4px 8px 3px; }
 .friends-or { margin-top: 6px; font-size: 0.85rem; color: #d0d0d0; }
 .friends-error { min-height: 1.1em; font-size: 0.85rem; color: #ff9c9c; }
 .friends-error.ok { color: #a8f08c; }
-.friends-code {
-  padding: 4px 0;
-  font-size: 2rem;
-  letter-spacing: 4px;
+.friends-link {
+  padding: 8px 10px;
+  font-size: 0.95rem;
   color: #fff6a8;
-  text-shadow: 2px 2px 0 #3a3000;
+  background: rgba(0, 0, 0, 0.35);
+  overflow-wrap: anywhere;
   user-select: all;
   -webkit-user-select: all;
 }
-.friends-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.menu #invite-friends { width: min(360px, 88vw); }
+/* sent away from a room (idle, another tab): why, and Play */
+.away-box { display: flex; flex-direction: column; gap: 14px; }
+.away-box .button { width: 100%; margin: 0; min-height: 48px; }
 /* Invite: the Boxity friends list (ui/friends InvitePanel) */
 .friends-box { max-height: calc(100% - 24px); overflow-y: auto; }
 .friends-list { display: flex; flex-direction: column; gap: 6px; max-height: min(34vh, 280px); overflow-y: auto; text-align: left; }
@@ -2267,4 +2301,3 @@ body.mobile .ground-btn { font-size: 0.8rem; padding: 4px 8px 3px; }
 .friend-busy .friend-status::before, .friend-away .friend-status::before { background: #e0b53a; }
 .friends-box .button.friend-invite { width: auto; flex: 0 0 auto; padding: 4px 14px; font-size: 0.95rem; }
 .friends-box .button.friend-invite:disabled { filter: saturate(0.4) brightness(0.8); cursor: default; }
-.friends-row .button:only-child { grid-column: 1 / -1; }

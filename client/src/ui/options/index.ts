@@ -43,8 +43,8 @@ const KNOB = 12
 /**
  * Options: a page of buttons and sliders per topic (video, music & sounds, controls, accessibility,
  * online, chat, language), each with Done (back a page; Esc too). Every change applies at once and is
- * kept on the device (store.ts). There is no render distance to choose: the whole lobby and ground are in
- * view (2026-12-16: "not a big map: the players should see all the ground").
+ * kept on the device (store.ts). There is no render distance to choose: the whole sea and its islands are in
+ * view.
  */
 export default class OptionsScreen {
   constructor(host: OptionsHost) {
@@ -204,7 +204,7 @@ export default class OptionsScreen {
         note:
           'Graphics starts on Low. Auto picks the quality from your device and steps down when the game slows (a lower ' +
           'resolution first). Low and Medium draw far land with simpler meshes and leave short grass out; Low has no ' +
-          'clouds or particles. The whole lobby and ground are always in view.'
+          'clouds or particles. All the islands are always in view.'
       },
       sounds: {
         title: 'Music & Sounds',

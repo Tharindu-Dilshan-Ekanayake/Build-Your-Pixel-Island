@@ -150,7 +150,7 @@ export default class LampHalos {
           const z = oz + list[i + 2] + 0.5
           const d2 = (x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2
           if (d2 > r2) continue
-          // a lamp block set flush in a floor (solid under it and on all four sides: the lobby's star) glows
+          // a lamp block set flush in a floor (solid under it and on all four sides) glows
           // through its own face: a halo there lay on the floor as a white blot where players stand
           if (SOLID[id] && this.flushInFloor(ox + list[i], list[i + 1], oz + list[i + 2])) continue
           this.candPos[n * 3] = x

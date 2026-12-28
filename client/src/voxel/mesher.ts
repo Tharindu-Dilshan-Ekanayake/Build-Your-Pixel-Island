@@ -51,9 +51,10 @@ import {
 import { PAINT_RGB, TINT_PAINT } from '../../../server/src/sim/content/ids.ts'
 import { CHUNK, HEIGHT } from '../../../server/src/sim/constants.ts'
 import { climate } from '../../../server/src/sim/worldgen.ts'
+import { SEA_FLOOR, SEA_Y, isSea } from '../../../server/src/sim/plots.ts'
 import { DIRS, KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 import { isWater, liquidTop } from '../../../server/src/sim/water.ts'
-import { GLOW_Y } from './glows'
+import { GLOW_Y, LIT_TILE } from './glows'
 
 import { ATLAS_TILES } from './atlasTiles'
 export { ATLAS_TILES }
@@ -394,6 +395,16 @@ const propagate = (light: Uint8Array, head: number, tail: number, ry: number) =>
 // ------------------------------------------------------------ main entry
 
 /**
+ * The pixel islands: the sea's surface and its sandy floor are two meshes of their own for the whole layout
+ * (world/sea.ts), so the chunks leave those faces out (at seaCols: the columns that are sea for good).
+ */
+let seaApart = false
+export const setSeaApart = (on: boolean) => {
+  seaApart = on
+}
+const seaCols = new Uint8Array(CHUNK * CHUNK)
+
+/**
  * Mesh chunk (cx, cz). `neighbour(dx, dz)` returns chunk data for dx, dz in -1..1
  * (undefined -> treated as air).
  */
@@ -502,6 +513,8 @@ export const meshChunk = (seed: number, cx: number, cz: number, neighbour: (dx: 
       climateTint(GRASS_DRY, GRASS_MID, GRASS_LUSH, GRASS_COLD, t, m, grassTint, at)
       climateTint(FOLIAGE_DRY, FOLIAGE_MID, FOLIAGE_LUSH, FOLIAGE_COLD, t, m, foliageTint, at)
     }
+
+  if (seaApart) for (let i = 0; i < 256; i++) seaCols[i] = isSea(cx * CHUNK + (i & 15), cz * CHUNK + (i >> 4)) ? 1 : 0
 
   // 5. faces
   opaqueOut.reset()
@@ -674,14 +687,15 @@ const emitCube = (id: number, ri: number, lx: number, y: number, lz: number, cel
   for (let f = 0; f < 6; f++) {
     const n = cellAt(ri + FRONT[f], cells)
     if (OPAQUE[n]) continue
+    if (seaApart && f === 2 && y === SEA_FLOOR && n === B.water && seaCols[lz * CHUNK + lx]) continue
     if (cull && n === id) continue
     // (behind solid leaves: a trunk in its crown)
     if (far && FAR_LEAVES[n] >= 0) continue
     if (far || (hideGrass && FAR_LEAVES[id] >= 0)) flatCorners(f, ri, cells)
     else sampleCorners(f, ri, cells, true)
     // a block giving the strongest light (lamps, glimmer lamps, jack o'lanterns) glows: its own faces at
-    // full block light, no corner shading (furnaces, 13, keep the light around them)
-    if (LIGHT_EMIT[id] >= 15) for (let k = 0; k < 4; k++) {
+    // full block light, no corner shading (furnaces, 13, keep the light around them); so do screens and neon
+    if (LIGHT_EMIT[id] >= 15 || (LIGHT_EMIT[id] > 0 && LIT_TILE[faceTile(id, f)])) for (let k = 0; k < 4; k++) {
       vBlk[k] = 255
       occ[k] = 0
     }
@@ -867,6 +881,7 @@ const emitShape = (id: number, ri: number, lx: number, y: number, lz: number, ce
       }
       if (opaqueOut.full()) return
       const tile = boxTiles ? boxTiles[k / 6] : FACE_TILES[id * 6 + f]
+      if (LIT_TILE[tile] && LIGHT_EMIT[id] > 0) l = 15
       const tu = tileU(tile)
       const tv = tileV(tile)
       const tint = tintFor(id, f, lx, lz, tintTmp)
@@ -903,7 +918,7 @@ const emitShape = (id: number, ri: number, lx: number, y: number, lz: number, ce
     const v0 = tileV(ct) + INSET
     const v1 = tileV(ct) + TILE - INSET
     const sl = Math.round(cs * 17)
-    const bl = Math.round(cb * 17)
+    const bl = LIT_TILE[ct] && LIGHT_EMIT[id] > 0 ? 255 : Math.round(cb * 17)
     const a = inset
     const e = 16 - inset
     for (let k = 0; k < 2; k++) {
@@ -965,6 +980,7 @@ const emitLiquid = (id: number, ri: number, lx: number, y: number, lz: number, c
   for (let f = 0; f < 6; f++) {
     const n = cellAt(ri + FRONT[f], cells)
     if (OPAQUE[n]) continue
+    if (seaApart && f === 2 && y === SEA_Y && id === B.water && seaCols[lz * CHUNK + lx]) continue
     if (LIQUID[n] === kind) {
       // against the same liquid: no face, except a side above a lower neighbour's surface
       if (f === 2 || f === 3) continue

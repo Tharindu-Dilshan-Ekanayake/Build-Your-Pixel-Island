@@ -80,6 +80,14 @@ const SKY_FALL = 7
 /** blocks / s: a quarter faster than the classic 4.317 / 5.612 (players asked for brisker movement) */
 const WALK = 5.4
 const SPRINT = 7.0
+/**
+ * On foot with the touch stick: this much of those speeds (4.3 / 5.6, the classic ones). A phone's small
+ * screen and a thumb make the keyboard's pace too fast to steer (the user, 2026-12-28)
+ */
+const TOUCH_PACE = 0.8
+/** the touch stick just past its dead zone goes at this much of the speed, from STICK_FULL of the way out at all of it */
+const STICK_SLOWEST = 0.3
+const STICK_FULL = 0.85
 const SNEAK = 1.31
 /** the longest physics step (s): longer frames run several */
 const MAX_STEP = 0.05
@@ -96,6 +104,8 @@ const REACH = 4.5
 /** blocks / s flowing water carries the player */
 const WATER_CURRENT = 1.6
 const ENTITY_REACH = 3.5
+/** a boat is got into from farther: from a dock's edge, two blocks over the water */
+const BOAT_REACH = 5.5
 const AIR_MAX = 15 // seconds of breath
 const SNEAK_EYE = 1.32
 /** eating takes this long (Java: 32 ticks) */
@@ -236,11 +246,15 @@ export default class Control {
   private digTimer = 0
   onPlace: BlockAction | null = null
   /**
-   * Build Ground: may the player build, break or use things at block column (x, z)? (null: everywhere). The
+   * May the player build, break or use things at block column (x, z)? Only on their own island (null: everywhere). The
    * server decides; this keeps a refused block from flickering in and says why at once (onRefused).
    */
   mayEdit: ((x: number, z: number) => boolean) | null = null
-  /** a block the player may not touch was mined, placed or used (Build Ground: off the ground) */
+  /** a block nobody may break, on the player's own island too (its shore) */
+  isFixed: ((x: number, y: number, z: number) => boolean) | null = null
+  /** may a boat be put down at column (x, z)? (the sea too) */
+  mayBoat: ((x: number, z: number) => boolean) | null = null
+  /** a block the player may not touch was mined, placed or used (not on their island, or its shore) */
   onRefused: (() => void) | null = null
   onOpenCrafting: (() => void) | null = null
   /** a sign to write on (put up, or right-clicked) */
@@ -257,14 +271,14 @@ export default class Control {
    * the first `count`, x, feet, z and height
    */
   others: { data: Float32Array; count: number } | null = null
-  /** where falling out of the world brings the player (Build Ground: the lobby); null: the sky above */
+  /** where falling out of the world brings the player (their island); null: the sky above */
   voidSpot: { x: number; y: number; z: number } | null = null
   /** content phase 12: gliding on glider wings; the jump key as it was last frame */
   gliding = false
   private jumpWas = false
   onRidePush: ((push: [number, number] | null) => void) | null = null
   onDismount: (() => void) | null = null
-  /** moved away (the lobby button, a respawn) while riding: it is left behind at once */
+  /** moved away (an island button, a respawn) while riding: it is left behind at once */
   onLeaveRide: (() => void) | null = null
   /** right-click a bed (respawn point, sleep at night) */
   /** right-click a block with a hoe / bone meal: true when something happened */
@@ -291,7 +305,7 @@ export default class Control {
   /** right-click with armour: put it on */
   onWear: (() => void) | null = null
   /** right-click on the mob under the crosshair (feed, tame, shear, sit): true when it was used */
-  onUseMob: ((raycaster: THREE.Raycaster, maxDistance: number) => boolean) | null = null
+  onUseMob: ((raycaster: THREE.Raycaster, maxDistance: number, boatDistance: number) => boolean) | null = null
   /** a bucket used at a cell (scoop up / pour); true when something happened */
   onBucket: ((x: number, y: number, z: number) => boolean) | null = null
   /** eat the held food (the world uses it up); returns its values or null */
@@ -507,9 +521,9 @@ export default class Control {
    * how far a creature can be struck / used: the reach, or less when a block is in the way. Blocks you
    * walk through (grass, flowers, crops, torches) don't count: a zombie in tall grass can be hit.
    */
-  private entityReach() {
+  private entityReach(reach = ENTITY_REACH) {
     const t = this.target
-    return t.valid && SOLID[t.id] ? Math.min(ENTITY_REACH, t.distance) : ENTITY_REACH
+    return t.valid && SOLID[t.id] ? Math.min(reach, t.distance) : reach
   }
 
   /** hit the mob under the crosshair (closer than the targeted block); false when there is none */
@@ -582,8 +596,7 @@ export default class Control {
   private tryUseMob() {
     if (!this.onUseMob) return false
     this.raycaster.setFromCamera(CENTER, this.camera)
-    const maxD = this.entityReach()
-    if (!this.onUseMob(this.raycaster, maxD)) return false
+    if (!this.onUseMob(this.raycaster, this.entityReach(), this.entityReach(BOAT_REACH))) return false
     this.onSwing?.()
     return true
   }
@@ -660,7 +673,7 @@ export default class Control {
       break
     }
     if (!found) return
-    if (this.mayEdit && !this.mayEdit(x, z)) {
+    if (this.mayBoat && !this.mayBoat(x, z)) {
       this.onRefused?.()
       return
     }
@@ -862,9 +875,9 @@ export default class Control {
     const get = (x: number, y: number, z: number) => this.terrain.getBlock(x, y, z)
     // containers open unless sneaking with a block in hand (Java)
     const placingBlock = !!def && ITEM_TO_BLOCK.has(def.id)
-    // Build Ground: what stands off the ground (the lobby, the gate) is not anyone's to open or use
+    // what stands off the player's own island (others' islands, the event's) is not theirs to open or use
     const mine = !t.valid || !this.mayEdit || this.mayEdit(t.x, t.z)
-    if (t.valid && !mine && !placingBlock) this.onRefused?.()
+    if (t.valid && !mine && !placingBlock && def?.id !== 'boat') this.onRefused?.()
     if (t.valid && mine && !(this.keys.sneak && placingBlock)) {
       // a chair: sit on it (sneak + right-click places instead)
       if (SHAPE_KIND[t.id] === KIND_CODE.chair && !this.keys.sneak) {
@@ -1067,7 +1080,7 @@ export default class Control {
     }
     // never place a solid block inside the player
     if (SOLID[id] && !merging && this.blockOverlapsPlayer(x, y, z)) return
-    // Build Ground: blocks go only on the ground
+    // blocks go only on the player's own island
     if (this.mayEdit && !this.mayEdit(x, z)) return this.onRefused?.()
     // the world uses up the held block (server-side in multiplayer)
     this.onPlace?.(x, y, z, id, null)
@@ -1185,8 +1198,8 @@ export default class Control {
   private updateMining(dt: number) {
     if (this.breakCooldown > 0) this.breakCooldown -= dt
     const t = this.target
-    // Build Ground: blocks off the ground never break (said once per press: onRefused)
-    const refused = this.mining && t.valid && !!this.mayEdit && !this.mayEdit(t.x, t.z)
+    // blocks off the player's own island never break, nor its shore (said once per press: onRefused)
+    const refused = this.mining && t.valid && ((!!this.mayEdit && !this.mayEdit(t.x, t.z)) || !!this.isFixed?.(t.x, t.y, t.z))
     if (refused) this.onRefused?.()
     if (!this.mining || !t.valid || this.breakCooldown > 0 || refused) {
       this.highlight.setProgress(0)
@@ -1246,7 +1259,7 @@ export default class Control {
   /** a jump (jumpTo) lands on a free block once the land there is in */
   private jumpWait = false
   /**
-   * A jump somewhere (Build Ground: through the gate, back to the lobby): put at feet (x, y, z), then onto
+   * A jump somewhere (to the event island, back home): put at feet (x, y, z), then onto
    * free cells with footing there once its land is in (settle: never inside a build that stands there now)
    */
   jumpTo(x: number, y: number, z: number) {
@@ -1257,6 +1270,12 @@ export default class Control {
   face(yaw: number) {
     this.turnLeft = 0
     turnEuler.set(0, yaw, 0)
+    this.camera.quaternion.setFromEuler(turnEuler)
+  }
+  /** turn to the side by `yaw`, looking as far up or down as before (the island turned under the player) */
+  turn(yaw: number) {
+    turnEuler.setFromQuaternion(this.camera.quaternion)
+    turnEuler.y += yaw
     this.camera.quaternion.setFromEuler(turnEuler)
   }
   /**
@@ -1347,6 +1366,16 @@ export default class Control {
     if (far) this.onFar?.(x, z)
   }
 
+  /** the seat moved (the world's update): the body and the eye go with it in the same frame, so it does not shake under them */
+  followRide() {
+    const r = this.riding
+    if (!r) return
+    this.body.x = r.x
+    this.body.y = r.y + 0.35
+    this.body.z = r.z
+    this.syncCamera()
+  }
+
   private syncCamera() {
     const b = this.body
     this.camera.position.set(b.x, b.y + this.eyeHeight + this.stepOffset, b.z)
@@ -1388,10 +1417,15 @@ export default class Control {
     const st = this.stick
     const f = dead ? 0 : st.active ? st.y : (k.forward ? 1 : 0) - (k.back ? 1 : 0)
     const s = dead ? 0 : st.active ? st.x : (k.right ? 1 : 0) - (k.left ? 1 : 0)
-    // (a thumbstick past its dead zone walks at the keyboard's speed: the same game on every screen)
     let wx = fx * f - fz * s
     let wz = fz * f + fx * s
     const wl = Math.hypot(wx, wz)
+    // the touch stick: the farther it is pushed the faster (a sprint: all of it), and calmer on foot
+    // (sneaking is slow as it is)
+    if (st.active && !sneaking) {
+      if (!this.sprinting) speed *= STICK_SLOWEST + (1 - STICK_SLOWEST) * Math.min(1, wl / STICK_FULL)
+      if (!flying && !this.inWater) speed *= TOUCH_PACE
+    }
     if (wl > 0) {
       wx = (wx / wl) * speed
       wz = (wz / wl) * speed
@@ -1551,7 +1585,7 @@ export default class Control {
       this.wasAirborne = true
     }
 
-    // the void: back up into the sky above (Build Ground: back to the lobby)
+    // the void: back up into the sky above (the islands: back onto the player's own)
     if (b.y < -64) {
       this.survival.damage(4)
       const s = this.voidSpot
@@ -1658,6 +1692,8 @@ export default class Control {
     if (!this.active || this.paused) return
     // wait until the chunks around the player are loaded
     if (!this.terrain.isReady(this.body.x, this.body.z)) return
+    // (put somewhere: what is built there first, so nobody lands inside a wall)
+    if ((this.spawnWait || this.jumpWait) && this.terrain.awaits(this.body.x, this.body.z)) return
     if (this.spawnWait) {
       // boot timeline: the player can move (read by the load-time test)
       this.spawnWait = false
@@ -1705,14 +1741,11 @@ export default class Control {
     if (this.riding) {
       const boat = this.riding.boat
       const b = this.body
-      b.x = this.riding.x
-      b.y = this.riding.y + 0.35
-      b.z = this.riding.z
       b.vx = b.vy = b.vz = 0
       b.onGround = true
-      this.fallStart = b.y
       this.stepOffset = 0
-      this.syncCamera()
+      this.followRide()
+      this.fallStart = b.y
       // out of the water, however wet the player got in
       this.inWater = this.inLava = this.eyeInLava = false
       this.eyeInWater = liquidAt(this.terrain, b.x, this.camera.position.y, b.z) === 1

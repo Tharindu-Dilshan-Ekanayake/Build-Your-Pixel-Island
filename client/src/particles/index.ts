@@ -9,16 +9,15 @@
  */
 import * as THREE from 'three'
 import { uploadFirst } from '../utils'
-import { FACE_TILES, SOLID, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
+import { FACE_TILES, SOLID, TINT, TINT_GRASS } from '../../../server/src/sim/blocks.ts'
 import { atlasTexture, tilePixels } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/atlasTiles'
+import { TINT_RGB } from '../voxel/tints'
 
 const MAX = 320
 /** one atlas tile in uv, and a piece of it (3 of its 16 pixels: small crumbs, smaller than the dropped block) */
 const TILE_UV = 1 / ATLAS_TILES
 const PIECE_UV = (TILE_UV * 3) / 16
-/** leaf / plant / grass-top tints for the pieces */
-const TINT_RGB: Record<number, number> = { [TINT_GRASS]: 0x91bd59, [TINT_PLANT]: 0x91bd59, [TINT_FOLIAGE]: 0x77ab2f, [TINT_BIRCH]: 0x80a755, [TINT_SPRUCE]: 0x619961 }
 const WHITE = new THREE.Color(1, 1, 1)
 const GRAVITY = 16
 /** air drag per second (velocity kept after one second) */

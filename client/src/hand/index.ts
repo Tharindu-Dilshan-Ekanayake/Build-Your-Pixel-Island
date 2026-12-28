@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { RemoteAvatar, RIG_SCALE } from '../bloxity/avatar'
 import { boxity } from '../bloxity'
-import { BLOCK_DEFS, BOX_TILES, FACE_TILES, LIGHT_EMIT, bedPartner, isBed, isBedHead, OPAQUE, RENDER, RENDER_CROSS, RENDER_TORCH, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
+import { BLOCK_DEFS, BOX_TILES, FACE_TILES, LIGHT_EMIT, bedPartner, isBed, isBedHead, OPAQUE, RENDER, RENDER_CROSS, RENDER_TORCH, TINT, TINT_GRASS } from '../../../server/src/sim/blocks.ts'
 import { HEIGHT } from '../../../server/src/sim/constants.ts'
 import { getItem } from '../items'
 import { HELD_SHARE, heldGlow } from '../voxel/heldLight'
@@ -25,6 +25,7 @@ import { CONNECT_GROUP, KIND_CODE, SHAPE_KIND, modelParts, shapeBoxes } from '..
 const FLAT_IN_HAND = new Set([KIND_CODE.ladder, KIND_CODE.pot, KIND_CODE.campfire, KIND_CODE.paper, KIND_CODE.door, KIND_CODE.pane, KIND_CODE.rail, KIND_CODE.lever, KIND_CODE.button, KIND_CODE.wire, KIND_CODE.skull])
 import { atlasTexture, tilePixels as atlasTilePixels } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/atlasTiles'
+import { TINT_RGB } from '../voxel/tints'
 
 /**
  * The pose, in the hand camera's space (camera at the origin, looking down -z): the shoulder sits
@@ -73,8 +74,6 @@ const EQUIP_TIME = 0.18
 /** default arm when the avatar is not loaded (yet): skin and a sleeve */
 const SKIN = 0xc69067
 const SLEEVE = 0x4d8fd6
-/** leaf / grass tints for held blocks (as in the inventory icons) */
-const TINT_RGB: Record<number, number> = { [TINT_GRASS]: 0x91bd59, [TINT_PLANT]: 0x91bd59, [TINT_FOLIAGE]: 0x77ab2f, [TINT_BIRCH]: 0x80a755, [TINT_SPRUCE]: 0x619961 }
 
 /** stem: a sprite made from a block texture (torch, plant), held at its foot */
 type Item = { mesh: THREE.Mesh; flat: boolean; stem?: boolean }
@@ -174,7 +173,8 @@ export default class FirstPersonHand {
     this.pivot.add(this.armHolder, this.itemHolder)
     this.applyPose()
     this.setArm(this.boxArm(), false)
-    this.refreshLook()
+    // (the player's look is the SDK's to say: it may come after the hand is made)
+    void boxity.ready.then(() => this.refreshLook())
     boxity.onAvatar.on(() => this.refreshLook())
     boxity.onProportions.on(() => this.refreshLook())
   }

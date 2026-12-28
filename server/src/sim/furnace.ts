@@ -271,6 +271,11 @@ export class FurnaceStore {
 
   load(entries: unknown) {
     this.furnaces.clear()
+    this.add(entries)
+  }
+
+  /** more furnaces from a save (one island's) */
+  add(entries: unknown) {
     if (!Array.isArray(entries)) return
     for (const e of entries) {
       if (!Array.isArray(e) || typeof e[0] !== 'string' || !e[1]) continue

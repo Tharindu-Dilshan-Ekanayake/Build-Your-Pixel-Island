@@ -1,10 +1,10 @@
 /**
  * The screen between choosing a world and playing in it. Before it, the player stood in an empty sky
  * while the land came in round them chunk by chunk; now this covers the wait until the whole land in view
- * is drawn with everything built on it (the user, 2026-12-24: into the lobby with the map loaded, no
+ * is drawn with everything built on it (the user, 2026-12-24: in with the map loaded, no
  * waiting there while it comes; VoxelTerrain.workLeft), then fades out. A room: joined first (waitRoom),
- * its builds in. Nobody is kept long: a room slow to answer (ROOM_MS) lets the player walk in the lobby
- * made on this device meanwhile, a slow device (WHOLE_MS) lets them in with the land round them drawn.
+ * its builds in. Nobody is kept long: a room slow to answer (ROOM_MS) lets the player walk on the event
+ * island made on this device meanwhile, a slow device (WHOLE_MS) lets them in with the land round them drawn.
  *
  * The boot screen's look (index.html): the sunset sky, the fort that builds up as the land comes in
  * (its rules are in index.html's style, kept with the page), the bar, with the world's name over it and
@@ -17,7 +17,7 @@ import type VoxelTerrain from '../voxel'
 
 /** the chunks drawn round the player before the screen goes: out to this many (or the view distance) */
 const NEAR = 3
-/** a room not in after this long (ms): into the local lobby (ui/index.ts openLocalLobby), the room comes in under the player */
+/** a room not in after this long (ms): onto the event island made here (ui/index.ts openLocalIsles), the room comes in under the player */
 const ROOM_MS = 8000
 /** the whole land not in after this long (ms): in with the land round the player (NEAR) */
 const WHOLE_MS = 10000
@@ -38,20 +38,20 @@ const NEVER_MS = 30000
 const FADE_MS = 350
 
 const TIPS = [
-  'Tip: everything you build stays with the map, there the next time you come',
+  'Tip: your island is yours alone: nobody else can break what you build',
+  'Tip: your island comes with you: it is there again in whichever map you join',
+  'Tip: Event Island takes you to the New Year event, My Island brings you back',
   'Tip: the first tab of the inventory has the new modern blocks: LED panels, marble, glass and more',
-  'Tip: Build Ground takes you through the gate, Lobby brings you back',
   'Tip: the inventory has every block in the game',
   'Tip: double-tap Jump to fly',
   'Tip: sneak at an edge and you will not fall off',
   'Tip: levers, buttons and pressure plates power doors, lamps and pistons',
   'Tip: day and night take 10 minutes each: at night your lamps and lights shine',
-  'Tip: rails and a cart make a ride round the whole map',
-  'Tip: put a boat from the inventory on the lake, get in and row up the river',
-  'Tip: a cave full of glowing crystals is hidden in the foot of the mountain',
-  'Tip: the meadow past the gate is flat: a good place for a big build',
-  'Tip: a Private Room is a map only you and your friends can open',
-  'Tip: your Single Player maps save by themselves on this device',
+  'Tip: the Boat button puts you in your own boat: row over to a friend',
+  'Tip: Visit lists everyone here: tap a name and you are on their island',
+  'Tip: the name over each dock says whose island it is',
+  'Tip: your island saves by itself: just build',
+  'Tip: Invite Friends in the pause menu brings your friends into your server',
   'Tip: castle stone, towers and gates: a fort is a great first build'
 ]
 
@@ -101,7 +101,7 @@ export default class EnterScreen {
   private goneTimer: ReturnType<typeof setTimeout> | 0 = 0
   /** called as it starts to fade (the player can move) */
   onDone: (() => void) | null = null
-  /** also waited for before it goes (main.ts: the shaders compiled, a program a task, as the local lobby opens) */
+  /** also waited for before it goes (main.ts: the shaders compiled, a program a task) */
   waitFor: (() => boolean) | null = null
   /** a room being joined: is it in? (ui/index.ts enter; null: none, or no longer waited for) */
   waitRoom: (() => boolean) | null = null
@@ -116,6 +116,16 @@ export default class EnterScreen {
 
   private near() {
     return Math.min(NEAR, this.terrain.radius)
+  }
+
+  /** the land round (x, z) is drawn as far out as this screen would wait for (a jump there shows land at once) */
+  landIn(x: number, z: number) {
+    const s = this.terrain.landAround(x, z, this.near())
+    return s.near >= s.nearAll
+  }
+  /** the land there, made while the player is still here (ui/index.ts goTo) */
+  prepare(x: number, z: number) {
+    this.terrain.prepare({ x, z, r: this.near() })
   }
 
   /**
@@ -135,7 +145,7 @@ export default class EnterScreen {
     this.roomIn = false
     this.most = 0
     this.shownAt = performance.now()
-    // (a room entered afresh after its local lobby: the bar goes on)
+    // (a room entered afresh after the islands made here: the bar goes on)
     if (!again) this.shown = 0
     this.base = this.shown
     this.pctShown = -1
@@ -243,7 +253,7 @@ export default class EnterScreen {
     this.onDone?.()
   }
 
-  /** away at once (back to the title) */
+  /** away at once (the room was left) */
   hide() {
     if (this.goneTimer) clearTimeout(this.goneTimer)
     this.goneTimer = 0

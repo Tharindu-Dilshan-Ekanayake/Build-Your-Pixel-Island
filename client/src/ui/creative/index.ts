@@ -11,7 +11,7 @@ import { renderSlot } from '../hotbar'
 /**
  * The tabs of a build game (2026-12-16: "colours for every block, lots of things in the inventory"): the
  * newest modern things, the city, painted blocks in every colour, the home, the garden first; no tools, weapons, armour, food or
- * potions (nothing to fight or eat on the Build Ground: those items are not listed at all)
+ * potions (nothing to fight or eat on the islands: those items are not listed at all)
  */
 type Tab = 'new' | 'modern' | 'paint' | 'home' | 'garden' | 'natural' | 'wood' | 'colours' | 'stone' | 'decor' | 'redstone' | 'misc' | 'all'
 const TABS: Tab[] = ['new', 'modern', 'paint', 'home', 'garden', 'natural', 'wood', 'colours', 'stone', 'decor', 'redstone', 'misc', 'all']
@@ -32,7 +32,7 @@ const TAB_LABELS: Record<Tab, string> = {
 }
 /** a picture for each tab (an item of that kind; else the tab's first item) */
 const TAB_ICONS: Partial<Record<Tab, string>> = {
-  new: 'neon_grid_floor',
+  new: 'rgb_led_wall',
   modern: 'red_car',
   paint: 'light_blue_painted_planks',
   home: 'blue_couch',

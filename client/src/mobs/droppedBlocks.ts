@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 import { uploadFirst } from '../utils'
-import { BLOCK_DEFS, FACE_TILES, RENDER, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
+import { BLOCK_DEFS, FACE_TILES, RENDER, TINT, TINT_GRASS } from '../../../server/src/sim/blocks.ts'
 import { RENDER_CACTUS, RENDER_CUBE } from '../../../server/src/sim/content/ids.ts'
 import { atlasTexture } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/atlasTiles'
+import { TINT_RGB } from '../voxel/tints'
 import { terrainUniforms } from '../voxel/material'
 import { quality } from '../bloxity/quality'
 
@@ -22,7 +23,6 @@ const CUBE = new Uint8Array(BLOCK_DEFS.length)
 for (const d of BLOCK_DEFS) if (d && d.item && (RENDER[d.id] === RENDER_CUBE || RENDER[d.id] === RENDER_CACTUS)) CUBE[d.id] = 1
 export const isCubeItem = (block: number | undefined, id: string) => block !== undefined && CUBE[block] === 1 && BLOCK_DEFS[block]?.name === id
 
-const TINT_RGB: Record<number, number> = { [TINT_GRASS]: 0x91bd59, [TINT_PLANT]: 0x91bd59, [TINT_FOLIAGE]: 0x77ab2f, [TINT_BIRCH]: 0x80a755, [TINT_SPRUCE]: 0x619961 }
 
 const cubeVertex = /* glsl */ `
 attribute float aFace;

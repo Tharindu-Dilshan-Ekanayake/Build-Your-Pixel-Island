@@ -1,13 +1,13 @@
 ---
-gameSlug: builders-playground
-displayName: Builders Playground
-hostingId: builders-playground
+gameSlug: build-your-pixel-island
+displayName: Build Your Pixel Island
+hostingId: build-your-pixel-island
 canDie: false
 hasScore: false
 gameplayAds: false
 screens: [menu, lobby, panel, gameplay]
-roomSize: 8
-seatCap: 40
+roomSize: 6
+seatCap: 36
 sdk: https://sdk.bloxity.io/v1/legion-sdk.min.js
 ---
 
@@ -17,24 +17,22 @@ Answers the integration needs from the developer. hasScore was read from the
 code (a sandbox with no score of any kind); change it here and in the code if
 the design changes.
 
-- **canDie: false** - the game is Build Ground only: every room is creative and
+- **canDie: false** - the game is building only: every room is creative and
   peaceful, with no damage, hunger or hostile mobs, so players never die. (The
   old survival death UI in [ui/hud](client/src/ui/hud/index.ts) is still in the
   code but is never reached.)
-- **roomSize: 8** - one room is 8 players. The title page (screen `menu`,
-  [ui/title](client/src/ui/title/index.ts)) offers Single Player (a map in the
-  player's own browser, no room), Private Room and Multiplayer. An invite link
-  or `?roomId=` skips it and goes straight into the room's lobby (32 x 24, lit
-  at night). Past its gate lies one 160 x 160 valley that all 8 build in together (a
-  meadow, a mountain, a river, a lake, woods; nothing built, no grass or flowers: [sim/valley.ts](server/src/sim/valley.ts),
-  layout [sim/ground.ts](server/src/sim/ground.ts), lobby
-  [sim/lobby.ts](server/src/sim/lobby.ts)). Nothing else exists round them
-  (empty sky, an invisible wall at the edge). The whole lobby and ground are
-  always in view, with every player's real avatar (also on Low graphics). The
-  build is saved with the room's world.
-- **Rooms and friends** - Quick Join fills public rooms; Private Room makes a
-  private one, and its Invite panel lists the player's Boxity friends
-  (`social.inviteFriend`) and the room code. Exit / leave buttons are Boxity's
+- **roomSize: 6** - one room is 6 players, each on an island of their own in one
+  sea ([sim/plots.ts](server/src/sim/plots.ts)), with an island for events in the
+  middle ([sim/eventIsland.ts](server/src/sim/eventIsland.ts)). There is no title
+  page: the game opens straight in a room, on the player's own island
+  ([ui/index.ts](client/src/ui/index.ts) `playPublic`); an invite link or
+  `?roomId=` opens it in that room. Only an island's player can change it. It is
+  saved with the player ([rooms/islands.ts](server/src/rooms/islands.ts)) and comes
+  along to every room. All islands are in view, with every player's real avatar
+  (also on Low graphics), unless heavy builds pull the view in.
+- **Rooms and friends** - the game fills public rooms by itself; Invite Friends
+  in the pause menu lists the player's Boxity friends
+  (`social.inviteFriend`) and has a link into the room. Exit / leave buttons are Boxity's
   own menu (top left: the game puts nothing there). Public rooms are reported
   to the matchmaker every 2 s
   ([legion-room-reporter.ts](server/src/legion-room-reporter.ts), needs
@@ -63,7 +61,7 @@ the design changes.
 | Matchmaker connect (`joinOrCreate` by world id), ?roomId=, rejoin on sign-in, busy-world retries | `client/src/network/index.ts`; busy panel in `client/src/ui/index.ts`; multi-pod note `docs/bloxity-routing.md` |
 | World generation, blocks, chunk store (shared server / browser) | `server/src/sim/worldgen.ts`, `blocks.ts`, `voxel.ts` |
 | Game rules: mining, placing, drops, furnaces, mobs, day cycle (shared; automatic, 10 min day + 10 min night, no button) | `server/src/sim/session.ts`, `furnace.ts`, `mobs.ts`, `time.ts`, sky clock `skyclock.ts` |
-| Inventory, crafting, items (shared; the server's copy wins in multiplayer) | `server/src/sim/inventory.ts`, `crafting.ts`, `items.ts`; a player with an empty bag gets building blocks on joining a Build Ground room: `STARTER_HOTBAR` in `server/src/sim/ground.ts`, given in `WorldRoom.onJoin` |
+| Inventory, crafting, items (shared; the server's copy wins in multiplayer) | `server/src/sim/inventory.ts`, `crafting.ts`, `items.ts`; a player with an empty bag gets building blocks on joining a room: `STARTER_HOTBAR` in `server/src/sim/plots.ts`, given in `WorldRoom.onJoin` |
 | Chests (shared rules and storage; contents sent only to players who open one) | `server/src/sim/chests.ts`, `server/src/rooms/WorldRoom.ts`, `client/src/ui/container/` |
 | Double chests, beds (sleep, respawn), farming (crops, farmland, bone meal) | `server/src/sim/session.ts`, `blocks.ts`, `worldgen.ts`, `client/src/control/physics.ts` (bed collision), `client/src/voxel/mesher.ts` (plant, crop and bed shapes) |
 | Content registries (blocks, items, recipes, loot, mobs, tool tiers, wood types, ores, crops, flowers, world generation amounts; templates; startup check) | `server/src/sim/content/`, `server/src/sim/checkContent.ts`; systems reading them: `sim/blocks.ts`, `items.ts`, `crafting.ts`, `furnace.ts`, `mobs.ts`, `worldgen.ts` |
@@ -79,18 +77,18 @@ the design changes.
 | Enchanting, anvil, grindstone, experience (content phase 8) | data `server/src/sim/content/data/enchants.ts` (enchantments, enchantability) and `data/enchanting.ts` (altar, anvil states, grindstone: ids 1830+, recipes); rules `server/src/sim/enchant.ts` (offers, anvil, grindstone, finds, effect numbers, `countShelves`) and `sim/xp.ts` (levels, orbs, death drop); inventory `xp`, `enchSeed`, stack `ench` / `name` / `work`, ops `enchant` / `anvil` / `grind`, Curse of Clinging (`sim/inventory.ts`); effects in `sim/blocks.ts` (`breakSeconds` Swiftcut, `blockDrops` Bounty / Featherhand, `ORE_XP`), `sim/session.ts` (attack, shoot, defend, `mend`, `playerDied`, stations, furnace XP), `sim/mobs.ts` (orbs, kill / breeding XP, fire, Plunder, item extras), `sim/furnace.ts` (`SMELT_XP`); room context in `server/src/rooms/WorldRoom.ts`; screens `client/src/ui/workstation/`, tooltips `client/src/ui/tooltip.ts`, glint + tips in `ui/hotbar` `renderSlot`, XP bar `ui/hud`, orbs `client/src/mobs/index.ts`, armour effects in `client/src/control/index.ts` |
 | The Cinderlands, brewing, status effects (content phase 9) | realm `server/src/sim/cinder.ts` (band x >= 393216, generation, keeps, `toCinder` / `toWorld`, `findCinderSpot`), hooked in `sim/worldgen.ts`; Ember Gate `session.useGate` (+ `probe` world in `client/src/world`), room message `gate` -> `travel`; content `content/data/cinder.ts`, `data/effects.ts`, `content/potion-templates.ts`; effects `sim/effects.ts` (inventory `effects`), local `client/src/effects/index.ts`; brewing `sim/brewing.ts` (alembic = container, hidden state slots), screen `client/src/ui/alembic/`; creatures in `content/data/mobs.ts` + `sim/mobs.ts` (`flyer`, fireballs, neutral, fireproof); splash `session.throwPotion` (message `throw`); visuals: realm mood `client/src/sky/index.ts` + `uAmbient` in `voxel/material.ts`, fireballs / potions `client/src/mobs/index.ts`, models / skins 14-18; effects list, golden hearts `ui/hud`, burning overlay `ui/index.ts`; shorter distance in the realm `ui.setRealm` |
 | Townsfolk, trading, villages, raids (content phase 10) | content `server/src/sim/content/data/townsfolk.ts` (professions, trades, peddler wares, mobs 19-26, loot), effects `bad_omen` / `hero` in `data/effects.ts`, lectern block (id 1866, `data/workshop.ts`); villages (generation 3) `server/src/sim/villages.ts`, hooked in `sim/worldgen.ts` (`villageInCell`, `villageAt`, `placeVillage`, `GEN_LATEST = 3`); trade rules `sim/townsfolk.ts` (`JOB_OF`, prices, levels, restock, save); AI, moving in, zombies converting, curing, peddler, patrols, raids in `sim/mobs.ts` (`townsfolk`, `work`, `hunt`, `populate`, `visitors`, `startRaid`, `raidNear`, `mobVariant`, `FLAG_CAPTAIN` / `FLAG_CURING`; villages record = saved entry `t: -1`); session `tradeView` / `trade` / `omens` (`sim/session.ts`); room message `trade` -> `trades`, events `spell`, `raid`, schema `MobState.v` (`server/src/rooms/`); screen `client/src/ui/trade/`, raid bar in `client/src/ui/index.ts`; models / skins 19-26 with skin columns (`variants`, `aWalk.z` in the walk shader) in `client/src/mobs/`; sounds in `client/src/audio/effects.ts`; spell motes `client/src/particles/index.ts` (`motes`), wiring `client/src/main.ts` |
-| Boats | rules `server/src/sim/boats.ts` (`waterline`, `boatFits`, `boatSpot`, `boatStep`), numbers `BALANCE.boats`; mob 35 (`ai: 'boat'`) in `sim/mobs.ts` (`boatTick`, `thingsJSON` / `loadThings`: what a Build Ground saves of its mobs); put down by `session.placeCart` (message `cart`); model `BOAT_PARTS` in `client/src/mobs/models.ts`; riding `client/src/world/index.ts` (`ride`, `ashore`), aiming and rowing `client/src/control/index.ts` (`putBoat`, `riding.boat`) |
+| Boats | rules `server/src/sim/boats.ts` (`waterline`, `boatFits`, `boatSpot`, `boatStep`), numbers `BALANCE.boats`; mob 35 (`ai: 'boat'`) in `sim/mobs.ts` (`boatTick`, `thingsJSON` / `loadThings`: what an island saves of its mobs); put down by `session.placeCart` (message `cart`); model `BOAT_PARTS` in `client/src/mobs/models.ts`; riding `client/src/world/index.ts` (`ride`, `ashore`), aiming and rowing `client/src/control/index.ts` (`putBoat`, `riding.boat`) |
 | Circuits, pistons, machines, rails, carts (content phase 11) | content `server/src/sim/content/data/circuits.ts` (blocks, items, recipes, cart mobs 27-29; ids 1867-2131 in `content/ids.ts`, families with an on bit start at even ids); engine `server/src/sim/circuits.ts` (`Circuits`, `CIRCUIT_KIND`, power `emit` / `blockPower` / `input`, wire solving, scheduler, pistons, machines, funnels, plates, detector rails, `circuitPlace`); host + hooks in `sim/session.ts` (`circuitHost`, `setBlock` -> `circuits.changed`, `loadCrops` -> `loadEdits`, `placeCart`, `funnelCarts`, cart containers `c...` keys, `splashAt`); rails `sim/rails.ts` (shapes, `shapeRail`); carts in `sim/mobs.ts` (`cartTick`, `launchItem`, `cartAt`, `ridden`, `onRide`); shapes 22-30 + `wireLinks` in `sim/shapes.ts`; containers `isMachine` / `containerSize` in `sim/blocks.ts`; room messages `cart`, `ride` -> `ride`, `cart_open`, schema `MobState.rider` (`server/src/rooms/`); client placement / riding `client/src/control/index.ts`, world `client/src/world/index.ts`, machine screens (`cls`) `client/src/ui/container/`, textures `client/src/voxel/textures.ts`, cart models / skin `client/src/mobs/`, icons `client/src/items/icons.ts`, sounds `client/src/audio/effects.ts` |
 | The Drift, bosses, beacons, tide hearts, archaeology, trims (content phase 12) | content `server/src/sim/content/data/drift.ts` (blocks 2132-2159, items, recipes, loot, mobs 30-32, `BEACON_EFFECTS`, `TRIMS`, `TRIM_MATERIALS`); realm `server/src/sim/drift.ts` (band z >= 393216, islands, spires, towers, `driftArrival`, `exitGate`), hooked in `sim/worldgen.ts` (biome `drift`, `placeDigs` = generation 4, `GEN_LATEST = 4`); bosses in `sim/mobs.ts` (`wyrmTick`, `driftWatch`, `bossNear`, `blink`, `wyrmDefeated` saved in the `t: -1` record, flight `fx`); session `useGate` (Drift Gate), `shrines` (beacons, tide hearts), `summonRevenant`, `burstCrystal`, `blinkPlayer`, brushing (`useAction` 'brush'); smithing op `smith` / `smithResult` and item `trim` in `sim/inventory.ts`; room message `boss`, op context `smithingNear`; client: glider in `client/src/control/index.ts`, Drift sky in `client/src/sky/index.ts`, beams `client/src/beams.ts`, smithing screen `client/src/ui/workstation/`, boss bar `client/src/ui/index.ts`, trims in `ui/hotbar` |
 | Final pass: recipe coverage, balance numbers, benchmarks (content phase 13) | coverage `server/src/sim/coverage.ts` (`contentCoverage`, `sampleWorldBlocks`, `NOT_OBTAINABLE`) + `server/scripts/coverage.ts` (`npm run coverage`); balance `server/src/sim/content/data/balance.ts` (`BALANCE`, `checkBalance` called from `validateContent` in `content/index.ts`; read by `sim/mobs.ts`, `sim/circuits.ts`, `sim/session.ts`, `sim/townsfolk.ts`); simulation benchmark `server/scripts/simbench.ts` (`npm run simbench`); client performance test `client/scripts/perftest.mjs` (`npm run perftest`, uses `client/scripts/cdp.mjs`) |
 | Every screen: touch controls, screen fitting, held item shapes, other players' avatars and name tags | detection `client/src/utils/index.ts` (`isMobile`, `?touch=`, touch laptops switch on tap / click / movement key: `setTouchMode`, `onTouchMode`; Options > Controls > Touch Controls `touchPreference` / `setTouchPreference`); touch controls `client/src/ui/joystick/` (thumbstick -> `control.stick`, buttons, Break (hammer icon) / Use `touchActions`, look / tap / hold fingers), aim assist `assistTarget` in `client/src/world/index.ts`, entity reach past plants `entityReach` in `client/src/control/index.ts`; bottom HUD (pixel hearts, segmented XP bar, joined hotbar) `client/src/ui/hud/index.ts` + `client/src/style.css`; fitting `client/src/ui/layout.ts` (`--k`, `--tc`, `--fit`; with a mouse the bar also leaves room for the bag box), hotbar `client/src/ui/hotbar/index.ts` (mouse and keys: each slot's bound key 1-9 in its corner and a bag box with the inventory key E beside the bar, `onBag`; hidden on touch, `body.mobile`); held items `client/src/hand/index.ts` (`shapeGeometry`, upright sprites); players `client/src/network/remotePlayers.ts` + `nameTags.ts` (one draw call), shared skeleton `client/src/bloxity/avatar.ts` (`shareSkeleton`), adaptive phone avatars `client/src/bloxity/quality.ts` (`dressedNow`) |
 | Options screen (FOV, video, music & sounds, controls, key binds, accessibility, online, chat, language) | screen `client/src/ui/options/index.ts` (`OptionsScreen`, pages, button-shaped sliders, key bind capture), key binds `client/src/keybinds.ts` (`keybinds`, `actionsOfEvent`, `mc-keys`; used by `Control.setMovementHandler` / `press` / `release`, `ui/hotbar`, `ui/index.ts`), default graphics `DEFAULT_GRAPHICS` (Low), store `client/src/ui/options/store.ts` (`options`, `mc-options`), applied in `client/src/ui/index.ts` (`applyOptions`, `applyDistance`: the whole layout in Build Ground, `LAYOUT_VIEW_CHUNKS`; Boxity sync) and `client/src/main.ts` (`applyWorldOptions`: clouds, hand bobbing, name tags, chat bubbles, particles); hooks `Audio.setEffectsVolume`, `PointerLock.invertY`, `Control.setFov`, `NameTags.hidden`, `Sky.cloudsOn`, `setGuiScale` in `ui/layout.ts`, `boxity.showCustomizer` |
 | Low-end PCs: GPU-based quality, adaptive resolution, graphics setting, greedy meshing, instanced items, dev perf overlay | `client/src/bloxity/quality.ts` (`gpuTier`, `detect`, `reportFps`, `scale`, `choose`), `client/src/core/index.ts` (pixel ratio x scale), graphics setting in Options > Video Settings (`client/src/ui/options/`), far meshes (LOD) `lodChunks` in `quality.ts` + `far` in `voxel/mesher.ts` / `wantsFar` in `voxel/worker.ts`, short grass on HIGH only (`grass`, `setHideGrass`), 3D flowers on MEDIUM / HIGH near the player only (`flowers3d` in `quality.ts`, `setFlowers3d` in `voxel/index.ts`, `FLOWER_NEAR` / `wants3d` in `voxel/worker.ts`, `FLOWER_MODELS` / `emitFlower` in `voxel/mesher.ts`; 3D mushrooms `emitMushroom`), still water merged (`emitGreedy`), greedy meshing `client/src/voxel/mesher.ts` (`emitGreedy`, `rep`), solid / cutout split (`cutoutTiles` in `voxel/atlas.ts`, `Builder.split` + `cutIndex` in `voxel/mesher.ts`, `buildMeshes` + `cutoutMaterial`), plants by distance (`uPlantFar`, `plantDistance`), region patching in place (`patchRegion`, chunk slots with room to grow `merge(..., slack)` / `grow`, `sectionIndex`, `REGION_GAP_MS` in `voxel/index.ts`; shape fingerprint `shapeOf` in `voxel/mesher.ts`; one remesh per burst `REMESH_GAP_MS` in `voxel/worker.ts`), cave culling `client/src/voxel/sections.ts` (`sectionVisibility` in the worker, `SectionCuller`; `VoxelTerrain.cull`, section-sorted index `bands`) + `voxel/material.ts` + `voxel/index.ts` + `voxel/worker.ts`, items `client/src/mobs/itemBillboards.ts`, overlay `client/src/ui/fps/index.ts` |
-| Name and boot screen: "Builders Playground" (Boxity game id `builders-playground`); a fort of blocks that builds up as the game loads, also on the entering screen | inline boot screen and the `.fort` rules in `client/index.html`, steps / fade `client/src/boot.ts` (`--p`, called from `client/src/main.ts`), entering screen `client/src/ui/enterScreen.ts` + `.enter-screen` in `client/src/style.css` |
-| Title page: Single Player, Private Room, Multiplayer; the painted city; the lists of maps; why the player was sent back | `client/src/ui/title/` (`index.ts`, `scene.ts`, `maps.ts`, `title.css`); the flow in `client/src/ui/index.ts` (`showTitle`, `enter`, `playSolo`, `exitToTitle`) |
+| Name and boot screen: "Build Your Pixel Island" (hosting id `build-your-pixel-island`); a fort of blocks that builds up as the game loads, also on the entering screen | inline boot screen and the `.fort` rules in `client/index.html`, steps / fade `client/src/boot.ts` (`--p`, called from `client/src/main.ts`), entering screen `client/src/ui/enterScreen.ts` + `.enter-screen` in `client/src/style.css` |
+| The way into a room (no title page): a public room as the game opens, a friend's link, why the player was sent back | `client/src/ui/index.ts` (`playPublic`, `enter`, `joinWorld`, `openLocalIsles`, `showAway`), `client/src/ui/rooms.ts` (links), `warmJoin` in `client/src/network/index.ts` |
 | Single player: the map's world in a worker, its room-like front, saving, the list | `client/src/solo/` (`worker.ts`, `room.ts`, `index.ts`), storage `client/src/saves/index.ts`, `Network.joinSolo` in `client/src/network/index.ts` |
 | Modern blocks (metal panels, LED lights, marble, furniture, city things) | data `server/src/sim/content/data/modern.ts`, textures in `client/src/voxel/textures.ts`, the first tab in `client/src/ui/creative/index.ts` |
-| Build Ground: layout, lobby, boards, the bar at the top middle (Build Ground / Lobby / Invite) | `server/src/sim/ground.ts` (`inGround`, `inLayout`, `chunkInLayout`, `LAYOUT_SPAN`), `server/src/sim/lobby.ts` (lamps, benches, star, boards), `server/src/sim/worldgen.ts` (`generateGround`); the valley's land, village, trees `server/src/sim/valley.ts` (generation `GEN_VALLEY`; older maps with builds keep the flat `GEN_GROUND`: `sim/gens.ts` `isGroundGen`); boards' pictures `client/src/lobby/`; bar `client/src/ui/ground/`; only the layout's chunks are loaded `client/src/voxel/index.ts` / `worker.ts` (`layoutOnly`); edge wall `client/src/control/physics.ts` (`setLayoutWall`); the local lobby walked in while the room is joined `openLocalLobby` / `joinWorld` in `client/src/ui/index.ts`, `world.local` in `client/src/world/index.ts`, `goRemote` / `remake` in `client/src/voxel/`; whole-layout views on the server `LAYOUT_VIEW` in `server/src/rooms/WorldRoom.ts` |
+| The islands: layout, who may build where, docks, the event island, the sea, the bar at the top middle (My Island / Event Island) | `server/src/sim/plots.ts` (`mayBuild`, `plotAt`, `landY`, `chunkIsSea`), `sim/docks.ts`, `sim/fixtures.ts`, `sim/eventIsland.ts`, `sim/worldgen.ts` (`generateIslands`, generation `GEN_ISLES`); saved with their players `server/src/rooms/islands.ts`; the sea `client/src/world/sea.ts`; name signs and event pictures `client/src/world/boards.ts`, `client/src/event/art.ts`; fireworks `client/src/event/fireworks.ts`; bar `client/src/ui/isleBar/`; edge wall `client/src/control/physics.ts` (`setLayoutWall`); the islands made on the page while the room is joined `openLocalIsles` / `joinWorld` in `client/src/ui/index.ts`, `goRemote` in `client/src/voxel/` |
 | Paint: every block in 16 colours (painted planks, bricks, stucco, stone bricks with stairs / slabs / walls, windows), home (couches, chairs, lamps, curtains...), shops and street, garden | `server/src/sim/content/data/paint.ts` (tint `TINT_PAINT`, `PAINT_RGB` in `content/ids.ts`), painted cars in `data/city.ts`; textures `client/src/voxel/textures.ts`; tabs `client/src/ui/creative/index.ts` |
 | Beds (a white head board, sheets, pillows and blanket in the bed's colour, oak frame and foot board; 9 colours; the user's photo, 2026-12-16) | model `bedHalf` in `server/src/sim/content/templates.ts` (red bed) and `data/decor.ts` (coloured beds): shape `boxes` with a texture per box, `BlockData.boxTiles` -> `BOX_TILES` (`server/src/sim/blocks.ts`), drawn by `emitShape` (`client/src/voxel/mesher.ts`), held whole (`hand/index.ts` `shapeGeometry`), icon of the whole bed (`voxel/atlas.ts` `blockIcon`); placing, sleeping, both halves: `session.ts` (`isBed`, `bedPartner`) |
 | Held item pose, colours (look) | `client/src/hand/index.ts` (`HAND_POSE.flat`, `FLAT_ROT`); grass / leaf tints `client/src/voxel/mesher.ts`; colour grade `client/src/voxel/material.ts`; sky `client/src/sky/index.ts` |
@@ -105,7 +103,7 @@ the design changes.
 | Seats, membership, queue, visits, AFK kick, inactive worlds | rules and settings `server/src/rooms/seats.ts`; join checks and AFK in `server/src/rooms/WorldRoom.ts`; queue store in `server/src/persist/`; queue UI `client/src/ui/queue/` |
 | Saved worlds and players (MongoDB or files), world leases, per-chunk edit streaming | `server/src/persist/`, `server/src/rooms/WorldRoom.ts` |
 | Mod-style features: extra ores and tool tiers, backpacks, waypoints (shared rules) | `server/src/sim/blocks.ts`, `worldgen.ts`, `inventory.ts`, `waypoints.ts` |
-| Waypoint labels, backpack screen (no map: the whole ground is in view) | `ui/waypoints/`, `ui/backpack/` |
+| Waypoint labels, backpack screen (no map: all the islands are in view) | `ui/waypoints/`, `ui/backpack/` |
 | Original art and sound, all made in code (block textures, item icons, mob skins, block sounds, generative music) | `client/src/voxel/textures.ts`, `voxel/atlasPaint.ts` (painted by the terrain worker on a first launch), `voxel/atlas.ts`, `items/icons.ts`, `mobs/skins.ts`, `audio/sfx.ts`, `audio/music.ts`; font `@fontsource/pixelify-sans` (OFL-1.1) imported in `client/src/main.ts`; favicon `client/src/static/favicon.svg` |
 | Chunk meshing + lighting worker, terrain rendering | `client/src/voxel/` |
 | Player physics, mining, placing | `client/src/control/` |
@@ -121,7 +119,11 @@ the design changes.
 
 ## Developer to-do
 
-Done: the game id is `builders-playground`, display name Builders Playground (`GAME_SLUG` and `HOSTING_ID` in
+The game id `build-your-pixel-island` stands in `GAME_ID` in `.github/workflows/deploy.yml`,
+`client/src/bloxity/index.ts`, `client/index.html` (preconnect), `server/src/bloxity/env.ts` and
+`server/Dockerfile`: the same in all of them.
+
+The display name is Build Your Pixel Island (`GAME_SLUG` and `HOSTING_ID` in
 `client/src/bloxity/index.ts`; the server takes `BLOXITY_GAME_ID`, which Legion
 injects, unless `BLOXITY_GAME_SLUG` is set). Legion also injects `MONGODB_URI`,
 so hosted worlds and players live in the shared database.
@@ -132,8 +134,8 @@ so hosted worlds and players live in the shared database.
 2. Push to `dev` (dev channel) or `main` (prod channel): it deploys to prod, and
    to staging once `LEGION_DEPLOY_TOKEN_STAGE` exists (a manual run deploys to
    one platform, staging by default).
-3. After the first run, make the GHCR package `builders-playground-server` public once
-   (GitHub > Packages > builders-playground-server > Package settings > Change visibility),
+3. After the first run, make the GHCR package `build-your-pixel-island-server` public once
+   (GitHub > Packages > build-your-pixel-island-server > Package settings > Change visibility),
    so Legion can pull it.
 4. Check that Legion injects `MATCHMAKER_REPORT_URL` (with
    `BLOXITY_REPORT_TOKEN` and `BLOXITY_GAME_ID`) into the server: without it

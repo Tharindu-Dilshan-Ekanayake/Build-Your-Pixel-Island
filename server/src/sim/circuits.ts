@@ -43,6 +43,8 @@ export type Stack1 = { id: string; count: number; [k: string]: unknown }
 export type CircuitHost = {
   getBlock(x: number, y: number, z: number): number
   setBlock(x: number, y: number, z: number, id: number): void
+  /** a cell nothing may change: no piston pushes into it or pulls from it (the pixel islands' shores and sea) */
+  fixed?(x: number, y: number, z: number): boolean
   /** a machine's own slots and how many it uses (launcher, dropper, crafter 9; funnel 5) */
   machineSlots(x: number, y: number, z: number): { key: string; slots: (Stack1 | null)[]; size: number } | null
   machineTouched(key: string): void
@@ -272,6 +274,17 @@ export class Circuits {
       this.dirty.add(k)
       if (kind === K.button && id & 1) this.schedule(x, y, z, 'release', 10, 0)
     }
+  }
+
+  /** the blocks of some columns are gone, and what was remembered of them with them (an island unloaded) */
+  forget(on: (x: number, z: number) => boolean) {
+    const at = (k: number) => {
+      const [x, , z] = unkey(k)
+      return on(x, z)
+    }
+    for (const set of [this.dirty, this.plates, this.detectors, this.funnels, this.openedByPower]) for (const k of set) if (at(k)) set.delete(k)
+    for (const map of [this.plateRelease, this.gaugeOut, this.torchFlips, this.burnt] as Map<number, unknown>[]) for (const k of map.keys()) if (at(k)) map.delete(k)
+    for (const [k, e] of this.events) if (on(e.x, e.z)) this.events.delete(k)
   }
 
   /** a container changed (gauges behind it read how full it is) */
@@ -760,7 +773,7 @@ export class Circuits {
     let cy = y + dy
     let cz = z + dz
     for (;;) {
-      if (cy < 1 || cy > 126) return
+      if (cy < 1 || cy > 126 || this.host.fixed?.(cx, cy, cz)) return
       const b = get(cx, cy, cz)
       if (b === B.unloaded) return
       if (b === B.air || (REPLACEABLE[b] && !LIQUID[b]) || LIQUID[b]) break
@@ -787,7 +800,7 @@ export class Circuits {
     if (CIRCUIT_KIND[get(x + dx, y + dy, z + dz)] === K.head) this.host.setBlock(x + dx, y + dy, z + dz, B.air)
     if (pistonBase(id) === B.sticky_piston_0) {
       const far = get(x + 2 * dx, y + 2 * dy, z + 2 * dz)
-      if (far !== B.air && this.movable(far) && !this.fragile(far) && get(x + dx, y + dy, z + dz) === B.air) {
+      if (far !== B.air && !this.host.fixed?.(x + 2 * dx, y + 2 * dy, z + 2 * dz) && this.movable(far) && !this.fragile(far) && get(x + dx, y + dy, z + dz) === B.air) {
         this.host.setBlock(x + 2 * dx, y + 2 * dy, z + 2 * dz, B.air)
         this.host.setBlock(x + dx, y + dy, z + dz, far)
       }
