@@ -8,7 +8,7 @@ import { CHEST_SIZE } from '../../../server/src/sim/chests.ts'
 import { armorTotals } from '../../../server/src/sim/combat.ts'
 import WaypointLabels from './waypoints'
 import Waypoints from '../waypoints'
-import EnterScreen from './enterScreen'
+import EnterScreen, { GAME_TITLE } from './enterScreen'
 import { B, BLOCK_DEFS, containerSize } from '../../../server/src/sim/blocks.ts'
 import { getItem } from '../items'
 import { shownEffects } from '../../../server/src/sim/effects.ts'
@@ -24,7 +24,7 @@ import { DIST_KEY, options, type ChangeSource, type OptionKey, type Options } fr
 import { terrainUniforms } from '../voxel/material'
 import { isMobile, onTouchMode } from '../utils'
 import * as THREE from 'three'
-import Network, { CLOSE_AFK, CLOSE_REPLACED, JoinGivenUp, WorldBusyError, isBadInvite, isWorldFull, isWorldInactive, isWorldMissing, isWorldPrivate, type Welcome, type WorldTarget } from '../network'
+import Network, { CLOSE_AFK, CLOSE_REPLACED, JoinGivenUp, WorldBusyError, isBadInvite, isWorldFull, isWorldInactive, isWorldMissing, isWorldPrivate, playedBefore, type Welcome, type WorldTarget } from '../network'
 import { ApiError, quickPlay, takeQuickPlay, type QuickPick } from '../network/api'
 import IsleBar, { type IsleKey } from './isleBar'
 import { linkedRoom, openedForRoom } from './rooms'
@@ -34,8 +34,10 @@ import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { GAME_SLUG, boxity, type SettingKey } from '../bloxity'
 import { DEFAULT_GRAPHICS, quality, qualityFromSetting } from '../bloxity/quality'
-import { ANY_PLOT, EVENT_SPAWN, ISLES_LOOK_SEED, LAYOUT_SPAN, LAYOUT_VIEW_CHUNKS, NO_PLOT, PLOTS, PLOT_TURN, ROOM_SEATS, STARTER_HOTBAR, mayBuild, plotAt, plotSpawn, plotYaw, turnPoint, type VisitRow } from '../../../server/src/sim/plots.ts'
+import { ANY_PLOT, EVENT_SPAWN, ISLES_LOOK_SEED, LAYOUT_SPAN, LAYOUT_VIEW_CHUNKS, NO_PLOT, PLOTS, PLOT_TURN, ROOM_SEATS, STARTER_HOTBAR, cellChunk, mayBuild, plotAt, plotSpawn, plotYaw, turnPoint, type VisitRow } from '../../../server/src/sim/plots.ts'
 import { GEN_ISLES, isIslesGen } from '../../../server/src/sim/gens.ts'
+import { AHEAD_MAX } from '../../../server/src/sim/ahead.ts'
+import Home from '../saves/home'
 import { bootDone, bootStep } from '../boot'
 import { setLayoutWall } from '../control/physics'
 import type { InvOp } from '../inventory'
@@ -60,6 +62,8 @@ const hasFlown = () => {
 /** on the way to another island at most this long (ms): then there anyway, its land coming in behind the loading screen */
 const GO_MS = 4000
 const ON_WAY = 'On the way...'
+/** the island's other place in the room is waited for at most this long (ms) */
+const SHIFT_MS = 6000
 const markFlown = () => {
   try {
     localStorage.setItem(FLOWN_KEY, '1')
@@ -102,7 +106,17 @@ export default class UI {
     )
     control.onRefused = () => this.notMine()
     // back in a room after a drop: the player's island may be in another place there
-    network.onWelcomeBack = w => this.playing && !this.world.local && this.world.isles && this.plotMoved(w.plot ?? NO_PLOT)
+    network.onWelcomeBack = w => {
+      if (!this.playing || this.world.local || !this.world.isles) return
+      this.endShift()
+      this.plotMoved(w.plot ?? NO_PLOT)
+    }
+    // the island's copy on this device, to open the game on (saves/home.ts)
+    this.home = new Home(terrain)
+    this.home.bag = () => control.inventory.snapshot()
+    terrain.onEdit = (x, _y, z) => this.home.touched(x, z)
+    // before the room is in: what only a room can do
+    world.onWait = () => this.waitToast('that works in a moment')
     installTooltips()
     this.backpackScreen = new ContainerScreen(control.inventory, ops, {
       title: 'Backpack',
@@ -147,7 +161,7 @@ export default class UI {
     // burning: flames lick up the screen
     this.burnEl.className = 'burn-overlay hidden'
     document.body.appendChild(this.burnEl)
-    this.joystick = new Joystick(control, (renderer?.domElement ?? document.querySelector('canvas')) as HTMLCanvasElement)
+    this.joystick = new Joystick(control, renderer?.domElement as HTMLCanvasElement)
     // waypoints (B): labels in the world (the islands have no map)
     this.waypoints = new Waypoints()
     this.labels = new WaypointLabels(control.camera, this.waypoints)
@@ -221,17 +235,16 @@ export default class UI {
       this.playPublic('That map is still busy on another server.')
     })
 
-    // straight into a room with a free island; or, opened by a friend's invite link (its room code) or Boxity's
-    // Join button (?roomId=), into that room. The islands are made here first, while the room is joined
-    // (openLocalIsles)
+    // onto the player's own island (openLocalIsles), as a room with a free place is joined; or, opened by a
+    // friend's invite link (its room code) or Boxity's Join button (?roomId=), that room
     setTimeout(() => {
       if (!openedForRoom()) return this.playPublic()
       const linked = linkedRoom()
       void this.enter(() => this.joinWorld(linked ?? {}))
     }, 0)
 
-    // the connection dropped: on the bare islands made here while the room is joined again (the pill counts
-    // down to each try); sent away (idle, another tab): a panel says why, with a button back in
+    // the connection dropped: the player goes on on their island as it is here while the room is joined again (the
+    // pill counts down to each try); sent away (idle, another tab): a panel says why, with a button back in
     network.onDisconnect = code => {
       !isMobile && control.control.unlock()
       this.leaveRoom()
@@ -399,7 +412,7 @@ export default class UI {
     this.signEditor.onClose = relock
     this.signEditor.onDone = (x, y, z, lines) => world.writeSign(x, y, z, lines)
     control.onEditSign = (x, y, z) => {
-      if (!this.playing || this.anyScreenOpen()) return
+      if (!this.playing || this.world.local || this.anyScreenOpen()) return
       this.signEditor.open(x, y, z, world.signLines(x, y, z))
       boxity.screen('panel')
       !isMobile && control.control.unlock()
@@ -493,8 +506,8 @@ export default class UI {
 
     document.addEventListener('contextmenu', e => e.preventDefault())
 
-    // click the world to grab the mouse again
-    document.querySelector('canvas')?.addEventListener('click', (e: Event) => {
+    // click the world to grab the mouse again (its own canvas: the loading picture has some too)
+    renderer?.domElement.addEventListener('click', (e: Event) => {
       e.preventDefault()
       if (!this.playing || this.anyScreenOpen() || this.hud.deathOpen) return
       !isMobile && control.control.lock()
@@ -560,11 +573,6 @@ export default class UI {
   /** from the player's own island to the event island in the middle, or from anywhere else home (the bar's button, H) */
   goAcross() {
     if (!this.playing || !this.world.isles) return
-    // (the room is not in yet: there is no island of one's own)
-    if (this.world.local) {
-      this.toast('Joining the map: your island opens in a moment', 2500)
-      return
-    }
     const b = this.control.body
     const away = mayBuild(this.world.plot, Math.floor(b.x), Math.floor(b.z))
     const spot = away ? EVENT_SPAWN : plotSpawn(this.homeSlot)
@@ -603,7 +611,7 @@ export default class UI {
     if (++this.goTimer < 4) return
     this.goTimer = 0
     const g = this.going
-    if (this.world.local || this.hud.deathOpen) this.stopGoing()
+    if (this.hud.deathOpen) this.stopGoing()
     else if (performance.now() - g.since > GO_MS || this.enterScreen.landIn(g.x, g.z)) this.arrive()
   }
   private arrive() {
@@ -636,13 +644,19 @@ export default class UI {
     return code ? keyName(code) : ''
   }
 
+  private waitedAt = 0
+  /** no room yet, and something only a room can do was asked for (said once in a while) */
+  private waitToast(what: string) {
+    const now = performance.now()
+    if (now - this.waitedAt < 2000) return
+    this.waitedAt = now
+    this.toast(`Joining the map: ${what}`, 2500)
+  }
+
   /** the Boat button (R): into a boat close by or the player's own; in one: out of it */
   private goBoating() {
     if (!this.playing || !this.world.isles) return
-    if (this.world.local) {
-      this.toast('Joining the map: boats are ready in a moment', 2500)
-      return
-    }
+    if (this.world.local) return this.waitToast('boats are ready in a moment')
     if (!this.world.boating) this.control.audio.playEffect('blink')
     this.world.callBoat()
   }
@@ -650,14 +664,13 @@ export default class UI {
   /** a block off the player's own island was mined, placed or used: say whose it is, and where building is */
   private notMine() {
     const now = performance.now()
-    if (now - this.refusedAt < 3000 || !this.world.isles) return
+    // (their island is on its way to its place in the room: a moment)
+    if (now - this.refusedAt < 3000 || !this.world.isles || this.shift) return
     this.refusedAt = now
-    if (this.world.local) {
-      this.toast('Joining the map: building starts in a moment', 2500)
-      return
-    }
     const t = this.control.target
     const b = this.control.body
+    // (as much built before the room is in as is kept: sim/ahead.ts AHEAD_MAX)
+    if (this.world.local && mayBuild(this.world.plot, Math.floor(b.x), Math.floor(b.z)) && this.world.ahead.length >= AHEAD_MAX) return this.waitToast('you can build on in a moment')
     if (t.valid && this.world.mayEdit(t.x, t.z) && this.world.onShore(t.x, t.y, t.z)) {
       this.toast('The shore keeps the sea out, so it cannot be broken. You can build on top of it!', 3500)
       return
@@ -668,8 +681,11 @@ export default class UI {
     this.toast(owner === 'event' ? `This is the event island. ${home}` : owner ? `This is ${owner}'s island: only they can build here. ${home}` : `You can build on your own island. ${home}`, 3500)
   }
 
-  /** as the player comes in: this island is theirs */
+  private hinted = false
+  /** as the player comes in, once: this island is theirs */
   private isleHint() {
+    if (this.hinted) return
+    this.hinted = true
     const key = this.acrossKey()
     const yours = () => this.playing && this.toast(`This island is yours: only you can build here! ${key ? `Press ${key}` : 'Tap Event Island'} for the New Year event`, 7000)
     const hint = () => {
@@ -679,17 +695,16 @@ export default class UI {
       this.toast('Click to look around and build', 30_000)
       document.addEventListener('pointerlockchange', yours, { once: true })
     }
-    // (first, why this is not the room they were after)
-    const why = this.elsewhere
-    this.elsewhere = ''
-    if (why) setTimeout(() => this.playing && this.toast(why, 5000), 900)
-    setTimeout(hint, why ? 6200 : 900)
+    setTimeout(hint, 900)
   }
 
   /** back in a room: the player's island in its place there; its builds moved and turned with it, so does the player standing on it */
-  private plotMoved(slot: number) {
-    const was = this.world.plot
+  private plotMoved(slot: number, was = this.world.plot) {
     this.world.plot = slot
+    if (slot >= 0) {
+      this.network.plot = slot
+      this.home.watch(slot, this.who(), true)
+    }
     if (slot === was || slot < 0) return
     this.homeSlot = slot
     this.control.voidSpot = this.spawn = plotSpawn(slot)
@@ -702,6 +717,38 @@ export default class UI {
       this.control.jumpTo(PLOTS[slot][0] + dx, b.y, PLOTS[slot][1] + dz)
       this.control.turn((-turns * Math.PI) / 2)
     }
+  }
+
+  /** the player's island as this device last had it (saves/home.ts) */
+  private home: Home
+  /** whose island it is: the account's id, '' for a guest */
+  private who() {
+    return boxity.getUser()?._id ?? ''
+  }
+
+  /**
+   * The room gave the player's island another place than the one it is at here (that one is taken): it comes in
+   * there with its builds while they go on standing here, then they are there, as they stood. Nothing to see but
+   * the islands round theirs.
+   */
+  private shift: { from: number; since: number } | null = null
+  private checkShift() {
+    const s = this.shift
+    if (!s || ++this.goTimer < 4) return
+    this.goTimer = 0
+    const to = plotSpawn(this.world.plot)
+    if (performance.now() - s.since > SHIFT_MS || (this.terrain.settled(this.world.plot) && this.enterScreen.landIn(to.x, to.z))) this.endShift()
+  }
+  private endShift() {
+    const s = this.shift
+    if (!s) return
+    this.shift = null
+    this.terrain.prepare(null)
+    if (!this.world.online) return
+    this.plotMoved(this.world.plot, s.from)
+    // (whoever's island is there: its builds now)
+    this.terrain.refreshPlot(s.from)
+    this.onArrive?.()
   }
 
   // player badge (Boxity identity)
@@ -824,17 +871,26 @@ export default class UI {
       const spawn = w?.spawn ?? (plot >= 0 ? plotSpawn(plot) : { ...EVENT_SPAWN })
       const name = w?.publicName || w?.world || 'Pixel Island'
       // the islands made here meanwhile become the room's (the land stays, everyone's builds come in:
-      // voxel goRemote), and the player goes from the event island to their own
+      // voxel goRemote), the player on their own as they are
       const inPlace = this.world.local && snap.gen === this.terrain.genVersion
-      this.world.local = false
+      const from = this.world.plot
+      // what they built meanwhile, before the land is asked for; not another player's (signed in since)
+      const who = this.home.last?.who ?? null
+      if (this.world.ahead.length && (who === null || who === this.who())) this.network.sendAhead(from, this.world.ahead)
+      this.home.sent()
+      this.world.enterRoom(plot)
+      this.network.plot = plot
       this.isleBar.setStatus('')
       if (inPlace) {
-        this.terrain.goRemote(snap.seed)
-        this.world.plot = plot
+        // (behind the entering screen: there at once)
+        const wait = plot >= 0 && plot !== from && !this.enterScreen.covers
+        this.terrain.goRemote(snap.seed, wait ? from : -1)
         this.spawn = spawn
-        const at = w?.pos ?? spawn
-        this.control.jumpTo(at.x, at.y, at.z)
-        this.control.face(plotYaw(plot))
+        if (wait) {
+          this.shift = { from, since: performance.now() }
+          this.enterScreen.prepare(spawn.x, spawn.z)
+          this.home.watch(plot, this.who(), true)
+        } else this.plotMoved(plot, from)
         this.connectTries = 0
         // (the room's builds and players coming in are not a slow device: quality's grace starts again)
         quality.playStarted()
@@ -844,11 +900,16 @@ export default class UI {
         this.world.stop()
         this.terrain.newWorld(snap.seed, [], true, snap.gen)
         this.world.plot = plot
+        this.home.watch(plot, this.who(), true)
         this.enterWorld(w?.pos ?? spawn, spawn, name)
         // everyone comes in by their gate, looking over their island
         if (this.world.isles) this.control.face(plotYaw(plot))
       }
       this.settle(w, snap.mode === 'creative')
+      // why this is not the room they were after
+      const why = this.elsewhere
+      this.elsewhere = ''
+      if (why) this.whenIn(() => setTimeout(() => this.playing && this.toast(why, 5000), 900))
       if (this.world.isles) this.whenIn(() => this.isleHint())
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
       // the room's code, for Invite (a private one's whole code: the server tells its maker and the friends who
@@ -1091,20 +1152,22 @@ export default class UI {
    */
   private async enter(way: () => Promise<WayEnd>) {
     if (this.entering || this.joining) return
+    this.entering = true
+    const run = this.wayRun
     if (!this.playing) {
+      // the island as this device last had it (a few ms; saves/home.ts READ_MS at most)
+      await this.home.ready
+      if (run !== this.wayRun) return
       this.openLocalIsles()
-      // its screen stays until the room is in with its builds (ROOM_MS at most: then the event island is walked on)
-      this.enterScreen.waitRoom = () => !this.world.local
     }
     // (a failure: the player walks on, and it is tried again the same way)
     this.localWay = way
     if (!navigator.onLine) {
+      this.entering = false
       this.fail('No internet connection.', true)
       this.localFailed()
       return
     }
-    this.entering = true
-    const run = this.wayRun
     this.failure = ''
     this.failureRetry = false
     try {
@@ -1118,33 +1181,46 @@ export default class UI {
   }
 
   /**
-   * The islands before the room is in. As a room is looked for its land is made here (it is the same in every map:
-   * sim/worldgen.ts generateIslands) while the way in runs, behind the entering screen: that one goes when the
-   * room is in and its whole map drawn (the user, 2026-12-24). Only when the room takes long (a phone over 4G:
-   * the platform's script, its matchmaker and relay; enterScreen.ts ROOM_MS) or is tried again does the player
-   * walk on the event island meanwhile. Nothing is built, broken or used until the room is in: then they are
-   * put on their own island (joinWorld). The pill at the top says how joining goes.
+   * Straight onto the player's own island (the user, 2026-12-28: "directly onto my island, fast, nothing in
+   * between"), whatever the server does: one that slept takes up to half a minute to start. The land is the same in
+   * every map (sim/worldgen.ts generateIslands), so it is made here, with the player's builds and bag as this device
+   * last had them (saves/home.ts); behind the entering screen until it is drawn. They build at once (world put); the
+   * room comes in under them, the island in the same place if it is free there (joinWorld).
    */
   private openLocalIsles() {
     if (this.playing) return
-    this.world.local = true
+    // (first time here: any of the six)
+    const last = this.home.last
+    const slot = last?.slot ?? Math.floor(Math.random() * PLOTS.length)
     this.terrain.newWorld(ISLES_LOOK_SEED, [], false, GEN_ISLES)
+    if (last) {
+      const [ox, oz] = cellChunk(slot)
+      for (const c of last.chunks) this.terrain.layEdits(ox + c.cx, oz + c.cz, c.packed)
+    }
+    this.home.watch(slot, last?.who ?? null)
+    this.network.plot = this.homeSlot = slot
     this.waypoints.set([])
     // (the islands' rooms are creative: the room says so again once in)
     this.world.setCreative(true)
-    // the building blocks a new player starts with, in the hotbar from the first moment (the room's own
-    // bag takes their place once in: the server gives the same to an empty hotbar)
+    // the player's bag; a new player's: the building blocks they start with (the room's own takes its place once
+    // in: the server gives the same to an empty hotbar)
     const inv = this.control.inventory
+    if (last?.bag && inv.slots.every(s => !s)) inv.loadSnapshot(last.bag)
     if (inv.slots.every(s => !s)) {
       STARTER_HOTBAR.forEach((id, i) => (inv.slots[i] = { id, count: 64 }))
       inv.changed()
     }
     this.network.remotePlayers.viewRange = LAYOUT_SPAN
     this.applyDistance()
-    this.enterWorld(EVENT_SPAWN, EVENT_SPAWN, 'Build Your Pixel Island', true)
-    this.control.face(0)
+    this.world.goLocal(slot, this.home.last!.ahead)
+    const spot = plotSpawn(slot)
+    this.enterWorld(spot, spot, GAME_TITLE, true)
+    this.control.face(plotYaw(slot))
     setLayoutWall(true)
-    this.control.voidSpot = EVENT_SPAWN
+    this.control.voidSpot = spot
+    // played before, but this device never kept their island: better the room's a moment later than a bare one
+    if (!last && playedBefore()) this.enterScreen.waitRoom = () => !this.world.local
+    this.whenIn(() => this.isleHint())
     this.roomName = 'Joining the map...'
     this.refreshRoomButtons()
     this.isleBar.setStatus('Joining the map...')
@@ -1163,10 +1239,12 @@ export default class UI {
    * while the player walks on (5 s, then 10, 20, 30 at most). Anything else (a friend's room gone, full, a wrong
    * code) leads into a room open to everyone, which says why
    */
-  private localFailed(what = 'No map yet') {
+  private localFailed(what = '') {
     if (!this.failureRetry && this.localWay !== this.publicWay) {
       const why = this.failure || 'Could not join that map.'
-      this.leaveRoom()
+      // (the player stays where they are)
+      this.wayRun++
+      this.entering = this.joining = false
       this.playPublic(`${why} You are in another one.`)
       return
     }
@@ -1179,7 +1257,7 @@ export default class UI {
         if (this.world.local) void this.enter(this.localWay)
         return
       }
-      this.isleBar.setStatus(`${what}: trying again in ${left} s`)
+      this.isleBar.setStatus(`${what || 'Joining the map'}: again in ${left} s`, !!what)
       left--
     }
     tick()
@@ -1229,10 +1307,7 @@ export default class UI {
   /** Visit (G): who is in this server, those who have played the longest first, and the way to their islands */
   private async openVisit() {
     if (!this.playing || !this.world.isles || this.network.solo) return
-    if (this.world.local) {
-      this.toast('Joining the map: the other islands open in a moment', 2500)
-      return
-    }
+    if (this.world.local) return this.waitToast('the other islands open in a moment')
     let ui: Awaited<ReturnType<typeof this.loadFriendsUi>>
     try {
       ui = await this.loadFriendsUi()
@@ -1521,6 +1596,9 @@ export default class UI {
   /** out of the map, or of the way into one: the world stopped, the play screens away */
   leaveRoom = () => {
     this.wayRun++
+    this.home.keep()
+    this.home.watch(NO_PLOT, null)
+    this.shift = null
     this.entering = this.joining = false
     this.stopRetry()
     this.hideBusy()
@@ -1557,6 +1635,8 @@ export default class UI {
   update = () => {
     this.fps.update()
     if (this.going.on) this.checkGoing()
+    else if (this.shift) this.checkShift()
+    this.home.update(performance.now())
     // the effects list, four times a second (the DOM changes only when a second ticks)
     if (++this.effectsTimer >= 15) {
       this.effectsTimer = 0

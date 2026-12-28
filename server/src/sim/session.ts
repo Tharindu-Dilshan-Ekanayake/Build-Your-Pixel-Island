@@ -66,7 +66,7 @@ import { DAY_LENGTH } from './constants.ts'
 import { MOB_DEFS } from './mobs.ts'
 import { HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT } from './constants.ts'
 import { FUEL, FurnaceStore, type FurnaceData, type FurnaceSlot } from './furnace.ts'
-import Inventory, { cleanStack, consumeForPlace, eatHeld, swapHeld, wearForAttack, wearForBreak, type ItemStack, type Slots } from './inventory.ts'
+import Inventory, { cleanStack, consumeForPlace, eatHeld, pickItemFor, placesBlock, swapHeld, wearForAttack, wearForBreak, type ItemStack, type Slots } from './inventory.ts'
 import {
   CRIT,
   CRIT_CHARGE,
@@ -2079,6 +2079,26 @@ export class GameSession {
     if (isRail(id)) shapeRail(x, y, z, Math.abs(p.x - (x + 0.5)) > Math.abs(p.z - (z + 0.5)) ? 1 : 0, (bx, by, bz) => this.world.getBlock(bx, by, bz), (bx, by, bz, b) => this.setBlock(bx, by, bz, b))
     return true
   }
+
+  /**
+   * A block the player put up (or took down: `id` is the one they saw there) on their island before the room was
+   * in (sim/ahead.ts): as if they stood by it with that block in hand, by all the rules of placeBlock / breakBlock.
+   */
+  buildAhead(p: SimPlayer, x: number, y: number, z: number, id: number, up: boolean) {
+    if (!this.creative || !this.isles) return false
+    const by = { ...p, x: x + 0.5, y: y + 0.5, z: z + 0.5 }
+    const inv = this.aheadHand
+    inv.infinite = true
+    if (!up) return this.world.getBlock(x, y, z) === id && this.breakBlock(by, x, y, z, inv) >= 0
+    // (a house is a few kinds of blocks, over and over)
+    if (!inv.held || !placesBlock(inv.held.id, id)) {
+      const item = pickItemFor(id)
+      if (!item) return false
+      inv.slots[inv.selected] = { id: item, count: 1 }
+    }
+    return this.placeBlock(by, x, y, z, id, inv)
+  }
+  private aheadHand = new Inventory()
 
   /**
    * A hit on a player from (x, z): a shield raised for a moment and facing it stops it all (the

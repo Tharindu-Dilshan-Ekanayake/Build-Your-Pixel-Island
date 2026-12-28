@@ -26,7 +26,7 @@ import { SECTIONS, SectionCuller, sectionVisibility } from './sections'
 import { REGION, applyWrite, regionKeyOf, type PatchMsg, type RegionMsg, type VertexArrays } from './regions'
 import { atlasInWorker, cutoutTiles } from './atlas'
 import { isIslesGen } from '../../../server/src/sim/gens.ts'
-import { CELL_CHUNKS, LAYOUT_HALF, cellChunk, chunkInLayout, chunkIsSea, fillSea } from '../../../server/src/sim/plots.ts'
+import { CELL_CHUNKS, LAYOUT_HALF, cellAt, cellChunk, chunkInLayout, chunkIsSea, fillSea } from '../../../server/src/sim/plots.ts'
 
 /** ask the server again for chunk edits that did not arrive in this time (ms) */
 const EDITS_RETRY_MS = 1500
@@ -181,7 +181,7 @@ export default class VoxelTerrain {
   active = false
   /** called when chunk data for (cx, cz) arrives (the map draws it) */
   onChunk: ((cx: number, cz: number) => void) | null = null
-  /** called after a block changed locally or from the server (the map redraws it) */
+  /** called after a block changed locally or from the server, or a chunk's builds came (at its corner) */
   onEdit: ((x: number, y: number, z: number) => void) | null = null
   /** multiplayer: ask the server for these chunks' edits (flat [cx, cz, ...]) */
   requestEdits: ((flat: number[]) => void) | null = null
@@ -308,18 +308,44 @@ export default class VoxelTerrain {
     if (flat.length) this.requestEdits?.(flat)
   }
 
+  /** a chunk's builds as this device kept them (saves/home.ts), before the land is made (newWorld, then these) */
+  layEdits(cx: number, cz: number, packed: Uint8Array) {
+    this.world.setChunkEdits(cx, cz, packed)
+    this.areaDirty = true
+  }
+
+  /** the builds of plot `slot`'s cell have come from the room and are drawn */
+  settled(slot: number) {
+    const [ox, oz] = cellChunk(slot)
+    for (let cz = oz; cz < oz + CELL_CHUNKS; cz++)
+      for (let cx = ox; cx < ox + CELL_CHUNKS; cx++) {
+        const key = chunkKey(cx, cz)
+        if (this.asked.has(key) || this.editsIn.has(key)) return false
+      }
+    return this.workLeft() === 0
+  }
+
+  /** the builds of chunk (cx, cz) are here (a room: they have come) */
+  holds(cx: number, cz: number) {
+    return !this.remote || this.known.has(chunkKey(cx, cz))
+  }
+
   /**
-   * The pixel islands: the bare islands made before the room was joined (newWorld made them on this device,
-   * with no edits) become the room's. The land does not depend on the seed (worldgen generateIslands), so
+   * The pixel islands: the islands made before the room was joined (newWorld made them on this device,
+   * the player's own with what it had when last seen: layEdits) become the room's. The land does not depend on the seed (worldgen generateIslands), so
    * every chunk made here is the room's as generated: the land stays on screen, each chunk in use asks the
    * server for its edits and they go in as they come (applyResync: a few blocks as live edits, a build
-   * made again in place). seed: the room's (the weather's).
+   * made again in place). seed: the room's (the weather's). later: a plot whose chunks stay as they are until
+   * they are asked for (refreshPlot): the one the player stands on, while their island comes in at another.
    */
-  goRemote(seed: number) {
+  goRemote(seed: number, later = -1) {
     if (!this.active || this.remote) return
     this.world.seed = seed
     this.remote = true
-    for (const key of this.requested.keys()) this.known.add(key)
+    for (const key of this.requested.keys()) {
+      const [cx, cz] = chunkOf(key)
+      if (later < 0 || cellAt(cx * CHUNK, cz * CHUNK) !== later) this.known.add(key)
+    }
     if (this.loading) this.setHold(true)
     this.resync()
   }
@@ -535,6 +561,7 @@ export default class VoxelTerrain {
       return
     }
     this.world.setChunkEdits(m.cx, m.cz, m.packed)
+    this.onEdit?.(m.cx * CHUNK, 0, m.cz * CHUNK)
     this.areaDirty = true
   }
 
@@ -596,6 +623,7 @@ export default class VoxelTerrain {
    */
   private applyResync(cx: number, cz: number, key: number, packed: Uint8Array) {
     const old = this.world.chunkEdits.get(key)
+    this.onEdit?.(cx * CHUNK, 0, cz * CHUNK)
     const fresh = new Map<number, number>()
     for (let o = 0; o + 2 < packed.length; ) {
       const hi = packed[o + 1]

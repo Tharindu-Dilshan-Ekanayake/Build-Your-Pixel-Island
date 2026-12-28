@@ -18,7 +18,8 @@ import type { SavedMob } from '../sim/mobs.ts'
 import type { FurnaceData } from '../sim/furnace.ts'
 import { chunkKey, chunkOf, editKey, parseEditKey, type VoxelWorld } from '../sim/voxel.ts'
 import { CELL, CELL_CHUNKS, NO_PLOT, PLOTS, PLOT_TURN, cellAt, cellChunk, turnColumn, turnPoint } from '../sim/plots.ts'
-import { turnEdits } from '../sim/turns.ts'
+import { turnBlock, turnEdits } from '../sim/turns.ts'
+import type { Ahead } from '../sim/ahead.ts'
 import { GEN_ISLES } from '../sim/gens.ts'
 import type { ChestRecord, ChunkEdits, PlayerRecord, Store } from '../persist/index.ts'
 
@@ -34,6 +35,19 @@ const SAVE_WAIT_MS = 1500
 export const HOME = 'isles'
 /** the record of a player's island */
 const islandId = (key: string) => `isle-${key}`
+
+/**
+ * a block built when the browser had the island at place `from`, where the same is at place `to` (the gate the
+ * same way from it, sim/plots.ts); null: it was not on that island
+ */
+export const atPlace = (a: Ahead, from: number, to: number): Ahead | null => {
+  if (cellAt(a.x, a.z) !== from) return null
+  const turns = (PLOT_TURN[to] - PLOT_TURN[from]) & 3
+  const [ox, oz] = cellChunk(from)
+  const [tx, tz] = cellChunk(to)
+  const [x, z] = turnColumn(a.x - ox * CHUNK, a.z - oz * CHUNK, CELL, turns)
+  return { x: x + tx * CHUNK, y: a.y, z: z + tz * CHUNK, id: turnBlock(a.id, turns), up: a.up }
+}
 
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
@@ -142,10 +156,13 @@ export class Islands {
   /**
    * A player joins: a free place becomes theirs and their island is put on it. `guests`: keys their
    * progress may still be under (a guest who signed in): the first of them with an island gives it to an
-   * account that has none.
+   * account that has none. `want`: the place their browser has them on already (their last one), theirs if it is free.
    */
-  async open(session: string, key: string | null, guests: string[] = []): Promise<Opened | null> {
-    const slot = this.berths.findIndex(b => !b)
+  async open(session: string, key: string | null, guests: string[] = [], want = NO_PLOT): Promise<Opened | null> {
+    // (still in here from before, the page just loaded anew: their place is freed first, to be theirs again)
+    const old = key && this.berths.find(b => b?.key === key)
+    if (old) await inTurn(islandId(old.key!), async () => void (this.berths[old.slot] === old && (await this.letGo(islandId(old.key!)))))
+    const slot = this.berths[want] === null ? want : this.berths.findIndex(b => !b)
     if (slot < 0) return null
     const b: Berth = { slot, session, key, ours: false, ready: false, dirty: false, stored: false, things: 0, chunks: new Set(), saving: Promise.resolve(true) }
     this.berths[slot] = b
